@@ -1,0 +1,86 @@
+@font-face { font-family: Overpass; src: url(fonts/overpass.woff2); font-weight: 100 900; }
+@font-face { font-family: 'Overpass Mono'; src: url(fonts/overpass-mono.woff2); font-weight: 300 700; }
+/* The underside of a kudzu leaf, its purple flower, and the clay it grows in. */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#c9d6cf, #17211f); --raised: light-dark(#dde6df, #22302c); --lift: light-dark(#eef3ee, #2d3e39);
+  --ink: light-dark(#1b3029, #dce7dc); --soft: light-dark(#476057, #9db3a7); --line: light-dark(#a9bcb2, #35473f);
+  --leaf: light-dark(#3d7038, #8fbe6c); --bloom: light-dark(#84348a, #d796d6); --clay: light-dark(#9c3f22, #ec9674); --on: light-dark(#fff, #17211f);
+  font: 14px/1.4 Overpass, sans-serif; color: var(--ink);
+}
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { height: 100vh; overflow: hidden; user-select: none; cursor: default; display: grid; grid-template: 48px auto 1fr / 280px 1fr; background: transparent; }
+button, input { font: inherit; color: inherit; }
+button { border: 0; background: none; padding: 5px 10px 4px; border-radius: 6px; line-height: 1.4; }
+button:not(:disabled):hover { background: var(--lift); }
+button:disabled { opacity: .38; }
+:focus-visible { outline: 2px solid var(--bloom); outline-offset: 1px; }
+h1 { font-size: 19px; font-weight: 700; line-height: 1.25; text-wrap: balance; } h2 { font-size: 13px; font-weight: 600; }
+
+#side { grid-row: 1 / -1; background: var(--ground); display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+#side header { height: 48px; display: flex; align-items: center; padding: 0 10px; -webkit-app-region: drag; flex: none; }
+#side header button, #side footer button { -webkit-app-region: no-drag; font-weight: 600; }
+#new { background: var(--raised); }
+#side footer { padding: 8px 10px; border-top: 1px solid var(--line); color: var(--soft); }
+#vines { flex: 1; overflow: hidden auto; padding-bottom: 24px; scroll-padding: 34px 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.trail { padding: 10px 6px 6px; }
+.name { display: flex; align-items: center; padding: 0 2px 2px 10px; }
+.name h2 { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--soft); }
+.trail.open .name h2 { color: var(--ink); }
+.vine { position: relative; } .stems { position: absolute; inset: 0 auto auto 0; pointer-events: none; z-index: 1; overflow: visible; }
+.vine ul { list-style: none; padding: 0; }
+.vine li { height: 30px; display: flex; align-items: center; border-radius: 7px; position: relative; }
+.vine li .go, .fold button { flex: 1; min-width: 0; height: 100%; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: none !important; padding-right: 4px; }
+.vine li:hover { background: var(--raised); } .vine li.here { background: var(--lift); } .here .go { font-weight: 650; }
+.past .go, .fold button { color: var(--soft); font-size: 13px; } .asleep .go { font-style: italic; }
+.x { flex: none; width: 24px; height: 24px; padding: 1px 0 0; margin-right: 3px; opacity: 0; font-size: 16px; line-height: 1; color: var(--soft); }
+li:hover .x, .name:hover .x, .x:focus-visible, .here .x { opacity: 1; }
+.stem { fill: none; stroke: var(--line); stroke-width: 2; stroke-linecap: round; } .stem.on { stroke: var(--leaf); stroke-width: 2.6; }
+.mark path { fill: var(--leaf); stroke: var(--ground); stroke-width: 1.4; } .mark.past path { fill: var(--soft); } .mark.bloom path { fill: var(--bloom); }
+.mark.loading path { animation: breathe 1s ease-in-out infinite alternate; } @keyframes breathe { to { opacity: .35; } }
+
+#bar { background: var(--ground); display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0 10px; border-bottom: 1px solid var(--line); -webkit-app-region: drag;
+  padding-right: max(10px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px)); }
+#bar button { -webkit-app-region: no-drag; }
+.nav { width: 32px; height: 32px; padding: 0; font-size: 17px; flex: none; }
+.address { flex: 1; min-width: 80px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--soft); background: var(--raised); margin: 0 6px; height: 32px; }
+.address b { color: var(--ink); font-weight: 650; } .address em { font-style: normal; color: var(--clay); margin-right: 8px; font-weight: 600; }
+.chip { flex: none; height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 0; font-size: 13px; white-space: nowrap; }
+.chip.still { color: var(--soft); } .chip[aria-expanded=true] { background: var(--lift); } .chip.stopped b { color: var(--clay); font-weight: 650; }
+.chip.news, .chip.key { background: var(--raised); font-weight: 600; } .chip.jar { font-weight: 600; } .chip.jar.kept { color: var(--bloom); } .chip.jar.throwaway { color: var(--leaf); }
+.icon { width: 17px; height: 17px; fill: currentColor; margin-top: -2px; } .icon.big { width: 26px; height: 26px; color: var(--bloom); flex: none; }
+
+#notice { grid-column: 2; height: 52px; background: var(--raised); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 0 14px; }
+#notice p { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } #notice input { width: 280px; }
+input:not([type=checkbox]) { background: var(--lift); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px 4px; user-select: text; }
+button.main { background: var(--bloom); color: var(--on); font-weight: 650; } button.main:not(:disabled):hover { background: color-mix(in oklab, var(--bloom), var(--ink) 18%); }
+button.danger { color: var(--clay); }
+
+#over { position: fixed; inset: 0; z-index: 5; background: rgb(10 22 18 / .28); }
+#over:is(.over-jar, .over-ledger, .over-changes) { background: none; }
+.panel, .palette { position: absolute; background: var(--raised); border-radius: 10px; box-shadow: 0 0 0 1px var(--line), 0 14px 44px rgb(8 20 16 / .34); overflow: auto; overscroll-behavior: contain; }
+.panel { top: 54px; right: 12px; width: 350px; max-height: calc(100vh - 74px); padding: 16px 18px; display: flex; flex-direction: column; gap: 11px; align-items: flex-start; }
+.panel.wide { width: 500px; } .panel > * { flex: none; } .panel button:not(.main) { margin-left: -10px; }
+.fine { font-size: 12.5px; color: var(--soft); }
+.check { display: flex; gap: 10px; } .check input { accent-color: var(--bloom); width: 16px; height: 16px; margin-top: 1px; flex: none; } .check b { font-weight: 600; display: block; } .check small { font-size: 12.5px; color: var(--soft); }
+table { width: 100%; border-collapse: collapse; } th { font-weight: 600; font-size: 12.5px; color: var(--soft); } th, td { text-align: right; padding: 5px 0 3px 12px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; overflow-wrap: anywhere; } td:nth-child(3) { color: var(--clay); font-weight: 600; } .gone td:first-child { color: var(--clay); }
+.passages { display: grid; gap: 8px; user-select: text; } .passages p { padding: 7px 11px 5px; border-radius: 6px; background: var(--lift); } .passages.gone p { color: var(--soft); text-decoration: line-through; text-decoration-color: var(--clay); }
+#over.over-vault .panel { inset: 9vh 0 auto; margin: auto; width: min(680px, 90vw); max-height: 82vh; } .logins { width: 100%; } .logins h2 { margin: 14px 0 2px; }
+.login { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 4px 0; } .login span { flex: 1; overflow: hidden; text-overflow: ellipsis; } .login code { font: 13px 'Overpass Mono', monospace; user-select: text; max-width: 220px; overflow-wrap: anywhere; } .login button { margin: 0 !important; }
+.told { overflow-wrap: anywhere; user-select: text; font-weight: 600; }
+.palette { top: 11vh; left: calc(140px + 50vw); transform: translateX(-50%); width: min(760px, calc(100vw - 330px)); max-height: 78vh; display: flex; flex-direction: column; overflow: hidden; padding: 10px; }
+.palette input { font-size: 19px; padding: 11px 14px 8px; border: 0; } .found { overflow: auto; min-height: 0; padding: 0 2px; } .palette h2 { color: var(--soft); padding: 12px 12px 3px; } .palette .fine { padding: 9px 12px 2px; }
+.hit { display: grid; grid-template-columns: 1fr auto; column-gap: 14px; width: 100%; text-align: left; padding: 7px 12px 5px; } .hit.at { background: var(--lift); } .hit b { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hit span { grid-column: 1; color: var(--soft); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } .hit time { grid-area: 1 / 2; color: var(--soft); font-size: 12.5px; } mark { background: none; color: var(--bloom); font-weight: 650; }
+
+#ground { grid-area: 3 / 2; position: relative; min-height: 0; overflow: hidden; } #ground:not(:empty) { background: var(--ground); } #ground canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.plot { position: absolute; padding: 0; background: none !important; }
+.sign { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); background: #1f6b46; color: #fff; border-radius: 7px; box-shadow: inset 0 0 0 2px #1f6b46, inset 0 0 0 3.5px #fff, 0 6px 18px rgb(0 0 0 / .3); padding: 10px 15px 7px; white-space: nowrap; text-align: left; display: none; z-index: 3; pointer-events: none; }
+.sign b { display: block; font-size: 17px; font-weight: 700; line-height: 1.2; } .sign span { font-size: 13px; } .plot:is(:hover, :focus-visible) .sign { display: block; } .plot:is(:hover, :focus-visible) { z-index: 3; }
+.plot.left .sign { left: 0; transform: none; } .plot.right .sign { left: auto; right: 0; transform: none; }
+.welcome { position: absolute; top: 15%; left: 50%; transform: translateX(-50%); width: min(560px, 84%); text-align: center; } .where { width: 100%; background: var(--raised) !important; text-align: left; font-size: 19px; padding: 13px 18px 10px; border-radius: 10px; color: var(--soft); box-shadow: 0 6px 24px rgb(10 25 30 / .22); }
+.welcome p { margin-top: 16px; background: var(--raised); border-radius: 10px; padding: 12px 18px 9px; text-align: left; }
+.lost { position: absolute; top: 24%; left: 12%; max-width: 480px; display: grid; gap: 10px; justify-items: start; } .lost h1 { font-size: 25px; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
