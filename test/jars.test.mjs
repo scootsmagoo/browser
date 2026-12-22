@@ -24,14 +24,20 @@ after(async () => { await k?.end(); w?.stop(); });
 const jarNow = () => k.run(() => globalThis.browser.current.pane.jar.name);
 const last = path => w.seen.findLast(r => r.path === path);
 
-test('a throwaway site is forgotten when its trail closes, and trails do not share', async () => {
+const shut = () => k.run(() => { const b = globalThis.browser; for (const l of [...b.leaves.values()]) b.close(l); });
+
+test('tabs share a throwaway site; it is forgotten when the last of them closes', async () => {
   await k.go(w.at('one', '/count'), true);
   assert.equal(await k.page('document.title'), '1');
   await k.act('reload'); await k.until('the second visit', () => globalThis.browser.state().current.title === '2');
   await k.go(w.at('one', '/count'), true);
-  assert.equal(await k.page('document.title'), '1', 'another trail has another jar');
-  const trail = (await k.state()).current.trail;
-  await k.act('closeTrail', trail);
+  assert.equal(await k.page('document.title'), '3', 'another tab is the same visitor');
+  const leaf = (await k.state()).current.leaf;
+  await k.go(w.at('two', '/count')); // the tab has moved on, but its Back still leads there
+  await k.act('close', (await k.state()).trails.flatMap(t => t.leaves).find(l => l.id !== leaf).id);
+  await k.go(w.at('one', '/count'), true);
+  assert.equal(await k.page('document.title'), '4');
+  await shut();
   await k.go(w.at('one', '/count'), true);
   assert.equal(await k.page('document.title + localStorage.n'), '11');
 });
@@ -56,6 +62,8 @@ test('a redirect through a third site leaves its cookie in a jar of its own', as
   assert.equal(await k.page('document.body.innerText.trim()'), '');
   const s = await k.state();
   assert.deepEqual(s.trails.find(t => t.id === s.current.trail).nodes.map(n => n.site), ['alpha.localhost', 'gamma.localhost']);
+  await k.go(w.at('tracker', '/see'), true);
+  assert.equal(await k.page('document.body.innerText.trim()'), '', 'and it is forgotten at once, with the tab still open');
 });
 
 test('SameSite holds across the swap: a link sends no Strict cookie, a form only None', async () => {
@@ -99,10 +107,10 @@ test('a kept site survives a restart, a throwaway one does not', async () => {
   await k.go(w.at('loose', '/count'), true);
   await k.quit();
   k = await start(k.profile);
+  await k.at(w.at('loose', '/count')); // the last tab comes back by itself
+  assert.equal(await k.page('document.title'), '1');
   await k.go(w.at('kept', '/count'), true);
   assert.equal(await k.page('document.title'), '2');
-  await k.go(w.at('loose', '/count'), true);
-  assert.equal(await k.page('document.title'), '1');
   const keptJars = await k.run(() => globalThis.browser.store.all('select jar from sites where jar is not null').map(r => r.jar));
   const openJars = await k.run(() => [...globalThis.browser.leaves.values()].flatMap(l => l.pane?.jar ? [l.pane.jar.name] : []));
   const dir = join(k.profile, 'Partitions');

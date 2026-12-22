@@ -19,15 +19,18 @@ export function seedDemo(store: Store) {
   };
   const leaf = (trail: number, node: number, ago: number) => store.run('insert into leaves(trail, node, used_at) values(?,?,?)', trail, node, now - ago);
   const wiki = 'https://en.wikipedia.org/wiki/';
-  let t = store.addTrail();
+  let t = store.addTrail(true);
   store.run('update trails set title=? where id=?', 'Kudzu in the United States', t);
   let a = grow(t, null, wiki + 'Kudzu', 'Kudzu'), b = grow(t, a, wiki + 'Kudzu_in_the_United_States', 'Kudzu in the United States');
   const soil = grow(t, b, wiki + 'Soil_Conservation_Service', 'Natural Resources Conservation Service'), dust = grow(t, soil, wiki + 'Dust_Bowl', 'Dust Bowl');
   const bug = grow(t, b, wiki + 'Megacopta_cribraria', 'Megacopta cribraria'), goat = grow(t, b, wiki + 'Conservation_grazing', 'Conservation grazing');
   const goats = grow(t, goat, wiki + 'Goat', 'Goat');
   leaf(t, dust, 5e6); leaf(t, bug, 4e6); leaf(t, goats, 3e6);
+  for (const [url, title, ago] of [['https://news.ycombinator.com/', 'Hacker News', 9e6], ['https://kottke.org/', 'kottke.org', 8e6], ['https://github.com/', 'GitHub', 7e6]] as const) {
+    t = store.addTrail();
+    leaf(t, grow(t, null, url, title), ago);
+  }
   t = store.addTrail();
-  store.run('update trails set title=? where id=?', 'Electron', t);
   a = grow(t, null, 'https://www.electronjs.org/docs/latest/api/web-contents-view', 'WebContentsView | Electron');
   b = grow(t, a, 'https://www.electronjs.org/docs/latest/api/session', 'session | Electron');
   leaf(t, b, 2e6);

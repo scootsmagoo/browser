@@ -22,17 +22,17 @@ h1 { font-size: 19px; font-weight: 700; line-height: 1.25; text-wrap: balance; }
 #side header { height: 48px; display: flex; align-items: center; padding: 0 10px; -webkit-app-region: drag; flex: none; }
 #side header button, #side footer button { -webkit-app-region: no-drag; font-weight: 600; }
 #new { background: var(--raised); }
-#side footer { padding: 8px 10px; border-top: 1px solid var(--line); color: var(--soft); }
+#side footer { display: flex; justify-content: space-between; padding: 8px 10px; border-top: 1px solid var(--line); color: var(--soft); }
 #vines { flex: 1; overflow: hidden auto; padding-bottom: 24px; scroll-padding: 34px 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .trail { padding: 10px 6px 6px; }
 .name { display: flex; align-items: center; padding: 0 2px 2px 10px; }
 .name h2 { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--soft); }
 .trail.open .name h2 { color: var(--ink); }
 .vine { position: relative; } .stems { position: absolute; inset: 0 auto auto 0; pointer-events: none; z-index: 1; overflow: visible; }
-.vine ul { list-style: none; padding: 0; }
-.vine li { height: 30px; display: flex; align-items: center; border-radius: 7px; position: relative; }
-.vine li .go, .fold button { flex: 1; min-width: 0; height: 100%; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: none !important; padding-right: 4px; }
-.vine li:hover { background: var(--raised); } .vine li.here { background: var(--lift); } .here .go { font-weight: 650; }
+.vine ul, .tabs { list-style: none; padding: 0; } .tabs { margin: 4px 6px 6px; } .tabs .icon { width: 18px; height: 18px; margin: -3px 8px 0 1px; vertical-align: middle; }
+:is(.vine, .tabs) li { height: 30px; display: flex; align-items: center; border-radius: 7px; position: relative; }
+li .go, .fold button { flex: 1; min-width: 0; height: 100%; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: none !important; padding-right: 4px; }
+:is(.vine, .tabs) li:hover { background: var(--raised); } :is(.vine, .tabs) li.here { background: var(--lift); } .here .go { font-weight: 650; }
 .past .go, .fold button { color: var(--soft); font-size: 13px; } .asleep .go { font-style: italic; }
 .x { flex: none; width: 24px; height: 24px; padding: 1px 0 0; margin-right: 3px; opacity: 0; font-size: 16px; line-height: 1; color: var(--soft); }
 li:hover .x, .name:hover .x, .x:focus-visible, .here .x { opacity: 1; }

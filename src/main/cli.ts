@@ -12,14 +12,14 @@ export function serveCli(browser: Browser, path: string) {
     switch (cmd) {
       case 'tabs': return s.trails.flatMap(t => t.leaves.map(l => {
         const n = t.nodes.find(n => n.id === l.node);
-        return [l.id, clean(n?.title || '(new trail)'), n?.url ?? ''].join('\t');
+        return [l.id, clean(n?.title || '(new tab)'), n?.url ?? ''].join('\t');
       }));
       case 'close': for (const a of args) { const l = browser.leaves.get(Number(a)); if (l) browser.close(l); } return [];
       case 'show': { const l = browser.leaves.get(Number(args[0])); if (l) { browser.show(l); browser.win.focus(); } return []; }
       case 'open': for (const a of args) browser.plant(asUrl(a) ?? searchUrl(a)); return [];
       case 'search': return browser.store.search(args.join(' '), 50).map(p => [new Date(p.at).toISOString().slice(0, 10), clean(p.title), p.url].join('\t'));
       case 'text': return [browser.store.lastPage(args[0] ?? '')?.text ?? ''];
-      case 'trails': return browser.store.all<{ id: number; title: string; opened_at: number; closed_at: number | null }>('select * from trails order by id')
+      case 'trails': return browser.store.all<{ id: number; title: string; opened_at: number; closed_at: number | null }>('select * from trails where tracked order by id')
         .map(t => [t.id, new Date(t.opened_at).toISOString().slice(0, 10), t.closed_at ? 'closed' : 'open', clean(t.title)].join('\t'));
     }
     throw new Error(`kudzu: no command "${cmd}"`);

@@ -3,10 +3,10 @@ import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const HELP = `kudzu tabs                 every open leaf: id, title, url
-kudzu open <url|words>...  open on a new trail
-kudzu show <id>            bring a leaf to the front
-kudzu close [id]...        close leaves; without ids, reads lines from "kudzu tabs"
+const HELP = `kudzu tabs                 every open tab: id, title, url
+kudzu open <url|words>...  open in a new tab
+kudzu show <id>            bring a tab to the front
+kudzu close [id]...        close tabs; without ids, reads lines from "kudzu tabs"
 kudzu search <words>       pages you have read: date, title, url
 kudzu text <url>           the text of a page you have read
 kudzu trails               all trails, open and closed

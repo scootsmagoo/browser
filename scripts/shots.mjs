@@ -40,6 +40,7 @@ const scenes = {
     await k.until('wikipedia', () => { const c = globalThis.browser.state().current; return c.title.startsWith('Kudzu') && !c.loading; }, null, 20000);
     await k.until('it to be remembered', () => globalThis.browser.state().current.remembered);
     await shoot(k, 'wikipedia');
+    await k.act('track'); await shoot(k, 'trail');
     await k.act('overlay', 'jar'); await shoot(k, 'jar'); await k.act('overlay', null);
     await k.go(w.at('paper'), true); await wait(500);
     console.log('ledger', JSON.stringify((await k.state()).current.ledger.map(r => [r.site, r.requests, r.blocked])));

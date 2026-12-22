@@ -12,7 +12,7 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec(`
       pragma journal_mode = wal; pragma foreign_keys = on; pragma secure_delete = on;
-      create table if not exists trails(id integer primary key, title text not null default '', opened_at int not null, closed_at int);
+      create table if not exists trails(id integer primary key, title text not null default '', opened_at int not null, closed_at int, tracked int not null default 0);
       create table if not exists nodes(id integer primary key, trail int not null references trails on delete cascade,
         parent int references nodes on delete set null, url text not null, title text not null default '', site text not null,
         at int not null, dwell int not null default 0);
@@ -33,13 +33,18 @@ export class Store {
       create table if not exists logins(id integer primary key, origin text not null, username text not null, secret blob not null,
         created_at int not null, used_at int, unique(origin, username));
     `);
+    if (!this.one(`select 1 from pragma_table_info('trails') where name='tracked'`)) { // made before trails were something you turn on
+      this.db.exec(`alter table trails add column tracked int not null default 0;
+        update trails set tracked=1 where (select count(*) from leaves where trail=trails.id) > 1`);
+    }
   }
   all<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).all(...args) as T[]; }
   one<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).get(...args) as T | undefined; }
   run(sql: string, ...args: SQLInputValue[]) { return Number(this.db.prepare(sql).run(...args).lastInsertRowid); }
 
   // Trails: a trail is a vine, its nodes the pages, its leaves the ends that are still open.
-  addTrail() { return this.run('insert into trails(opened_at) values(?)', Date.now()); }
+  addTrail(tracked = false) { return this.run('insert into trails(opened_at, tracked) values(?,?)', Date.now(), tracked ? 1 : 0); }
+  tracked(trail: number) { return !!this.one<{ tracked: number }>('select tracked from trails where id=?', trail)?.tracked; }
   nodes(trail: number) { return this.all<NodeInfo>('select id, parent, url, title, site, at, dwell from nodes where trail=? order by id', trail); }
   node(id: number) { return this.one<NodeInfo & { trail: number }>('select id, trail, parent, url, title, site, at, dwell from nodes where id=?', id); }
   addNode(trail: number, parent: number | null, url: string, site: string) {

@@ -4,12 +4,12 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Store } from './store.ts';
 
-/** One cookie jar: all the storage one site gets, and the trail it lives and dies with (null: kept). */
+/** One cookie jar: all the storage one site gets. */
 export interface Jar { name: string; site: string; session: Session }
 
 /**
- * Every (trail, site) pair gets a jar of its own, thrown away when the trail closes. Keeping a site promotes the
- * jar it is in right now, so the login that was just made survives without copying anything.
+ * Every site gets a jar of its own, shared by all tabs and thrown away when the last tab that has been there closes.
+ * Keeping a site promotes the jar it is in right now, so the login that was just made survives without copying anything.
  *
  * Jars are on disk while they live (a kept one has to be), so a crash can leave some behind: sweep() removes them at start.
  */
@@ -18,7 +18,7 @@ export class Jars {
   dir: string;
   setup: (jar: Jar) => void;
   #open = new Map<string, Jar>();
-  #byTrail = new Map<number, Map<string, Jar>>();
+  #loose = new Map<string, Jar>();
 
   constructor(store: Store, userData: string, setup: (jar: Jar) => void) {
     this.store = store; this.dir = join(userData, 'Partitions'); this.setup = setup;
@@ -34,13 +34,11 @@ export class Jars {
   }
   isKept(jar: Jar) { return this.store.site(jar.site)?.jar === jar.name; }
 
-  for(trail: number, site: string): Jar {
+  for(site: string): Jar {
     const kept = this.store.site(site)?.jar;
     if (kept) return this.#make(kept, site);
-    let own = this.#byTrail.get(trail);
-    if (!own) this.#byTrail.set(trail, own = new Map());
-    let jar = own.get(site);
-    if (!jar) own.set(site, jar = this.#make('jar-' + randomBytes(8).toString('hex'), site));
+    let jar = this.#loose.get(site);
+    if (!jar) this.#loose.set(site, jar = this.#make('jar-' + randomBytes(8).toString('hex'), site));
     return jar;
   }
   keep(jar: Jar) {
@@ -56,19 +54,19 @@ export class Jars {
     const name = this.store.site(site)?.jar;
     if (!name) return;
     this.store.run('update sites set jar=null where site=?', site);
-    for (const own of this.#byTrail.values()) if (own.get(site)?.name === name) own.delete(site);
+    this.#loose.delete(site);
     await this.#wipe(this.#make(name, site));
   }
   async #wipe(jar: Jar) {
     await Promise.allSettled([jar.session.clearStorageData(), jar.session.clearCache(), jar.session.clearAuthCache()]);
   }
-  /** Throw away what the trail's unkept sites stored. */
-  async compost(trail: number) {
-    const own = this.#byTrail.get(trail);
-    this.#byTrail.delete(trail);
-    await Promise.all([...own?.values() ?? []].filter(j => !this.isKept(j)).map(j => this.#wipe(j)));
+  /** Throw away what a site stored, unless it is kept. The next visit starts with a new jar. */
+  async compost(site: string) {
+    const jar = this.#loose.get(site);
+    this.#loose.delete(site);
+    if (jar && !this.isKept(jar)) await this.#wipe(jar);
   }
-  async compostAll() { await Promise.all([...this.#byTrail.keys()].map(t => this.compost(t))); }
+  async compostAll() { await Promise.all([...this.#loose.keys()].map(s => this.compost(s))); }
 
   /** At start, before any session exists: delete the folders of jars nobody kept. */
   sweep() {

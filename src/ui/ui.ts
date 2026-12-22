@@ -35,7 +35,20 @@ let state: State = { trails: [], current: null, kept: [], vaultLocked: null, ove
 let seed = '';
 const unfolded = new Set<number>();
 
-// The vines ------------------------------------------------------------------------------------------------------------
+// Tabs ------------------------------------------------------------------------------------------------------------------
+function tabs(list: TrailInfo[]): HTMLElement {
+  const cur = state.current, kept = new Set(state.kept);
+  return h('ul.tabs', {}, ...list.flatMap(t => t.leaves.map(l => {
+    const n = t.nodes.find(n => n.id === l.node), title = n ? n.title || n.url.replace(/^https?:\/\//, '') : 'New tab', here = l.id === cur?.leaf;
+    const mark = icon(n && kept.has(n.site) ? BLOOM : LEAF, `mark live ${n && kept.has(n.site) ? 'bloom' : ''} ${l.loading ? 'loading' : ''}`);
+    return h('li.' + ['row', 'live', here && 'here', n && !l.awake && 'asleep'].filter(Boolean).join('.'), {},
+      h('button.go', { title: n ? `${title}\n${n.url}` : title, 'aria-current': here ? 'page' : null, onclick: () => act('show', l.id),
+        onauxclick: (e: MouseEvent) => { if (e.button === 1) act('close', l.id); } }, mark, title),
+      h('button.x', { title: 'Close (Ctrl+W)', 'aria-label': `Close ${title}`, onclick: () => act('close', l.id) }, '×'));
+  })));
+}
+
+// Trails, for when you ask for one ------------------------------------------------------------------------------------------------------------
 function vine(trail: TrailInfo): HTMLElement {
   const cur = state.current, rows = layVine(trail, unfolded.has(trail.id)), kept = new Set(state.kept);
   const svg = s('svg', { class: 'stems', width: LEFT + 6 * LANE, height: rows.length * ROW, 'aria-hidden': 'true' });
@@ -47,7 +60,7 @@ function vine(trail: TrailInfo): HTMLElement {
   rows.forEach((r, i) => {
     const pad = `${LEFT + r.lane * LANE + 13}`;
     if (r.hidden) { list.append(h('li.fold', {}, h('button', { 'data-pad': pad, onclick: () => { unfolded.add(trail.id); render(); } }, `${r.hidden.length} pages between`))); return; }
-    const n = r.node, live = r.leaf !== undefined, leaf = trail.leaves.find(l => l.id === r.leaf), title = n ? n.title || n.url.replace(/^https?:\/\//, '') : 'New trail';
+    const n = r.node, live = r.leaf !== undefined, leaf = trail.leaves.find(l => l.id === r.leaf), title = n ? n.title || n.url.replace(/^https?:\/\//, '') : 'New tab';
     const cls = ['row', live ? 'live' : 'past', r.leaf === cur?.leaf && 'here', leaf && !leaf.awake && n && 'asleep', leaf?.loading && 'loading'].filter(Boolean).join('.');
     const bloom = n && kept.has(n.site);
     const g = s('g', { class: `mark ${live ? 'live' : 'past'} ${bloom ? 'bloom' : ''} ${leaf?.loading ? 'loading' : ''}`, transform: `translate(${LEFT + r.lane * LANE} ${i * ROW + ROW / 2}) ${live ? `rotate(${i % 2 ? 14 : -14})` : 'scale(.52)'}` }, s('path', { d: bloom ? BLOOM : LEAF }));
@@ -58,9 +71,10 @@ function vine(trail: TrailInfo): HTMLElement {
       live && h('button.x', { title: 'Close (Ctrl+W)', 'aria-label': `Close ${title}`, onclick: () => act('close', r.leaf) }, '×')));
   });
   for (const b of list.querySelectorAll<HTMLElement>('[data-pad]')) b.style.paddingLeft = b.dataset.pad + 'px';
-  const box = h('section.trail' + (cur?.trail === trail.id ? '.open' : ''), {}, h('div.name', {}, h('h2', {}, trail.title || 'New trail'),
+  const box = h('section.trail' + (cur?.trail === trail.id ? '.open' : ''), {}, h('div.name', {}, h('h2', {}, trail.title || 'Trail'),
     unfolded.has(trail.id) && h('button.x', { title: 'Fold the pages between', onclick: () => { unfolded.delete(trail.id); render(); } }, '–'),
-    trail.nodes.length > 0 && h('button.x', { title: 'Close this trail: unkept sites forget you', 'aria-label': `Close trail ${trail.title}`, onclick: () => act('closeTrail', trail.id) }, '×')), h('div.vine', {}, list));
+    h('button.x', { title: 'Stop the trail: its open pages become ordinary tabs', 'aria-label': `Stop trail ${trail.title}`, onclick: () => act('untrack', trail.id) }, '■'),
+    h('button.x', { title: 'Close the trail and its tabs. You can find it again by searching', 'aria-label': `Close trail ${trail.title}`, onclick: () => act('closeTrail', trail.id) }, '×')), h('div.vine', {}, list));
   box.querySelector('.vine')!.prepend(svg);
   return box;
 }
@@ -88,7 +102,7 @@ function bar(c: Current | null) {
     const others = c.ledger.filter(r => r.site !== c.site), stopped = c.ledger.reduce((n, r) => n + r.blocked, 0);
     out.push(h('button.chip' + (stopped ? '.stopped' : ''), { title: 'Who this page talks to', 'aria-expanded': state.overlay === 'ledger', onclick: () => toggle('ledger') },
       others.length ? plural(others.length, 'other site') : 'No other sites', stopped > 0 && h('b', {}, `${stopped} stopped`)));
-    out.push(h('button.chip.jar.' + c.jar, { title: c.jar === 'kept' ? 'This site may remember you' : 'This site forgets you when the trail closes', 'aria-expanded': state.overlay === 'jar', onclick: () => toggle('jar') },
+    out.push(h('button.chip.jar.' + c.jar, { title: c.jar === 'kept' ? 'This site may remember you' : 'This site forgets you when you close its last tab', 'aria-expanded': state.overlay === 'jar', onclick: () => toggle('jar') },
       icon(c.jar === 'kept' ? BLOOM : LEAF) as unknown as Node, c.jar === 'kept' ? 'Kept' : 'Throwaway'));
   }
   $('bar').replaceChildren(...out.filter((n): n is Node => !!n));
@@ -121,8 +135,8 @@ const check = (label: string, on: boolean, hint: string, fn: (on: boolean) => vo
 };
 const panels: Record<string, (c: Current) => HTMLElement> = {
   jar: c => h('div.panel', {}, h('h1', {}, c.site),
-    c.jar === 'kept' ? h('p', {}, 'Kept. It may remember you: its cookies and storage stay after the trail closes and after you quit.')
-      : h('p', {}, 'Throwaway. It has a jar of its own on this trail, and everything it stores is wiped when the trail closes.'),
+    c.jar === 'kept' ? h('p', {}, 'Kept. It may remember you: its cookies and storage stay after you close its tabs and after you quit.')
+      : h('p', {}, 'Throwaway. Everything it stores is wiped when you close the last tab that has been here.'),
     c.guest && h('p', {}, `This page is a guest from ${c.guest}, sent here with a file, so it is using ${c.site}’s jar.`),
     h('button.main', { onclick: () => act(c.jar === 'kept' ? 'unkeep' : 'keep') }, c.jar === 'kept' ? 'Stop keeping it…' : 'Keep this site'),
     check('Remember the pages I read here', c.remember, c.jar === 'kept' ? 'Off by default on kept sites: they show private things.' : 'Text and a copy, on this computer only.', on => act('remember', on)),
@@ -155,7 +169,7 @@ function vault(): HTMLElement {
     })]), !logins.length && h('p', {}, 'None yet. Sign in somewhere and Kudzu will offer to keep the site.')));
 }
 
-const KIND = { go: 'Address', search: 'Web', leaf: 'Open now', site: 'Your sites', page: 'Pages you have read', trail: 'Old trails' };
+const KIND = { go: 'Address', search: 'Web', leaf: 'Open now', site: 'Your sites', page: 'Pages you have read', trail: 'Old trails', past: 'Been there' };
 function palette(): HTMLElement {
   let found: Found[] = [], at = 0, asked = 0;
   const list = h('div.found', { role: 'listbox' });
@@ -188,7 +202,7 @@ function palette(): HTMLElement {
   field.value = seed || start; seed = '';
   void ask();
   queueMicrotask(() => { field.focus(); if (start) field.select(); });
-  return h('div.palette', { role: 'dialog', 'aria-label': 'Go somewhere' }, field, list, h('p.fine', {}, 'Enter opens it here, Ctrl+Enter on a new trail'));
+  return h('div.palette', { role: 'dialog', 'aria-label': 'Go somewhere' }, field, list, h('p.fine', {}, 'Enter opens it here, Ctrl+Enter in a new tab'));
 }
 let shown: string | null = null;
 function over(again = false) {
@@ -249,10 +263,11 @@ function why(error: string) {
 function render() {
   const c = state.current;
   const vines = $('vines'), scroll = vines.scrollTop, was = vines.dataset.here;
-  vines.replaceChildren(...state.trails.map(vine));
+  vines.replaceChildren(tabs(state.trails.filter(t => !t.tracked)), ...state.trails.filter(t => t.tracked).map(vine));
   vines.scrollTop = scroll;
   if (was !== String(c?.leaf)) { vines.dataset.here = String(c?.leaf); vines.querySelector('.here')?.scrollIntoView({ block: 'nearest' }); }
-  $('foot').replaceChildren(h('button', { onclick: () => toggle('vault') }, 'Passwords'));
+  $('foot').replaceChildren(h('button', { onclick: () => toggle('vault') }, 'Passwords'),
+    c?.url && !c.tracked ? h('button', { title: 'Researching? Keeps every page you go through from this tab, and where you branched off', onclick: () => act('track') }, 'Start a trail') : '');
   if (c?.offer) finding = false;
   bar(c); notice(c); over(); void ground(c);
 }

@@ -34,8 +34,26 @@ test('single-page apps grow the vine by path, not by query or hash', async () =>
   await k.page('history.replaceState(0,"","/inbox?page=2#x")'); await k.at(w.at('app', '/inbox?page=2#x'));
   assert.deepEqual(await tree(), ['null>/', '/>/inbox?page=2#x']);
 });
-test('a new-tab link is a second leaf on the same trail; a pop-up nobody clicked for is not', async () => {
-  await k.go(w.at('site', '/new'), true); await k.click('#a'); await k.at(w.at('site', '/b'));
+test('a new-tab link is an ordinary tab, until you start a trail', async () => {
+  await k.go(w.at('site', '/'), true); await k.click('#c'); await k.at(w.at('site', '/c'));
+  await k.go(w.at('site', '/new')); await k.click('#a'); await k.at(w.at('site', '/b'));
+  let s = await k.state();
+  assert.deepEqual(await tree(), ['null>/b']); assert.ok(s.trails.every(t => !t.tracked && t.leaves.length === 1));
+  await k.act('close', s.current.leaf); await k.at(w.at('site', '/new'));
+  await k.act('track');
+  assert.deepEqual(await tree(), ['null>/', '/>/c', '/c>/new'], 'what came before is on it');
+  await k.click('#a'); await k.at(w.at('site', '/b'));
+  s = await k.state();
+  const trail = s.trails.find(t => t.tracked);
+  assert.equal(trail.leaves.length, 2); assert.equal(s.current.trail, trail.id);
+  await k.act('untrack', trail.id);
+  s = await k.state();
+  assert.ok(s.trails.every(t => !t.tracked && t.leaves.length === 1));
+  assert.deepEqual(await tree(), ['null>/', '/>/c', '/c>/new', '/new>/b'], 'each tab takes the way it came');
+  await k.act('back'); await k.at(w.at('site', '/new'));
+});
+test('on a trail a new-tab link is a second leaf; a pop-up nobody clicked for is not', async () => {
+  await k.go(w.at('site', '/new'), true); await k.act('track'); await k.click('#a'); await k.at(w.at('site', '/b'));
   let s = await k.state();
   assert.equal(s.trails.find(t => t.id === s.current.trail).leaves.length, 2);
   assert.deepEqual(await tree(), ['null>/new', '/new>/b']);
@@ -43,8 +61,10 @@ test('a new-tab link is a second leaf on the same trail; a pop-up nobody clicked
   s = await k.state();
   assert.equal(s.trails.find(t => t.id === s.current.trail).leaves.length, 1);
 });
-test('a closed trail can be found and picked up again', async () => {
-  await k.go(w.at('lost', '/a'), true);
+test('a closed trail can be found and picked up again; a closed tab is only history', async () => {
+  await k.go(w.at('gone', '/a'), true); await k.act('close', (await k.state()).current.leaf);
+  assert.deepEqual((await k.act('ask', 'gone.localhost')).map(f => f.kind).filter(f => f === 'trail' || f === 'past'), ['past']);
+  await k.go(w.at('lost', '/a'), true); await k.act('track');
   await k.act('closeTrail', (await k.state()).current.trail);
   const hit = (await k.act('ask', 'lost.localhost')).find(f => f.kind === 'trail');
   await k.act('trail', hit.id); await k.at(w.at('lost', '/a'));

@@ -23,11 +23,12 @@ test('signing in offers to keep the site; saying yes keeps the login that was ju
   await k.act('offer', true);
   assert.equal((await k.state()).current.jar, 'kept');
   await k.go(w.at('shop', '/me'), true);
-  assert.equal(await k.page('document.title'), 'in', 'another trail is signed in too');
+  assert.equal(await k.page('document.title'), 'in', 'another tab is signed in too');
 });
 test('saying no saves nothing and the site forgets', async () => {
   await signIn('news', 'pw');
   await k.act('offer', false);
+  await k.act('close', (await k.state()).current.leaf);
   assert.equal(await k.run(() => globalThis.browser.vault.list().filter(l => l.origin.includes('news')).length), 0);
   await k.go(w.at('news', '/me'), true);
   assert.equal(await k.page('document.title'), 'out');

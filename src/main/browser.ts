@@ -26,6 +26,8 @@ interface Leaf {
   pane: Pane | null; next: Pane | null;    // `next` is a page on its way in another jar; the old one stays up until it arrives
   intent: number | null;                    // the node a load is for, when it is a step along the vine and not a new shoot
   loading: boolean; error: string | null; arrivedAt: number; gestureAt: number;
+  been: Set<string>;                        // sites this tab has a page of in its history since the start: their jars stay
+  hops: Set<string>;                        // sites it was only sent through on the way
   guest: string | null; swapping: number | null; dirty: boolean; read: boolean; pointed: string;
   ledger: Map<string, LedgerRow>; changes: Changes | null;
   half: string; offer: { origin: string; username: string; password: string; update: boolean } | null;
@@ -80,7 +82,7 @@ export class Browser {
   }
   #leaf(id: number, trail: number, node: number | null, usedAt = Date.now()): Leaf {
     return { id, trail, node, usedAt, pane: null, next: null, intent: null, loading: false, error: null, arrivedAt: 0, gestureAt: 0,
-      guest: null, swapping: null, dirty: false, read: false, pointed: '', ledger: new Map(), changes: null, half: '', offer: null };
+      been: new Set(), hops: new Set(), guest: null, swapping: null, dirty: false, read: false, pointed: '', ledger: new Map(), changes: null, half: '', offer: null };
   }
   #sprout(trail: number, node: number | null) {
     const id = this.store.run('insert into leaves(trail, node, used_at) values(?,?,?)', trail, node, Date.now());
@@ -88,23 +90,50 @@ export class Browser {
     this.leaves.set(id, leaf);
     return leaf;
   }
-  /** A new trail: from the start page, or at a URL. */
-  plant(url?: string, show = true) {
-    const bare = [...this.leaves.values()].find(l => l.node === null && !l.next && !l.pane); // one empty trail is enough
+  /** A new tab: the start page, or a URL. */
+  plant(url?: string, show = true, referrer?: string) {
+    const bare = [...this.leaves.values()].find(l => l.node === null && !l.next && !l.pane); // one empty tab is enough
     const leaf = bare || this.#sprout(this.store.addTrail(), null);
     if (show) this.show(leaf);
-    if (url) this.go(leaf, url);
+    if (url) this.go(leaf, url, { referrer });
     this.push();
     return leaf;
   }
-  /** Another open end on the same trail, growing from where `from` is. */
+  /** Open a link beside the page it is on: a branch when that page is on a trail, else simply another tab. */
   branch(from: Leaf, url: string, show: boolean) {
+    if (!this.store.tracked(from.trail)) return this.plant(url, show, this.#node(from)?.url);
     const leaf = this.#sprout(from.trail, from.node);
     leaf.arrivedAt = 1; // it did not hop here
     if (show) this.show(leaf);
     this.go(leaf, url, { referrer: this.#node(from)?.url });
     this.push();
     return leaf;
+  }
+  /** Show this tab's history as a trail from here on, everything it has already been through included. */
+  track(leaf: Leaf) { this.store.run('update trails set tracked=1 where id=?', leaf.trail); this.push(); }
+  /** Back to ordinary tabs. Each open end takes the way it came with it. */
+  untrack(trail: number) {
+    const [, ...others] = [...this.leaves.values()].filter(l => l.trail === trail);
+    for (const leaf of others) {
+      const way = [];
+      for (let n = this.#node(leaf); n; n = n.parent ? this.store.node(n.parent) : undefined) way.unshift(n);
+      leaf.trail = this.store.addTrail();
+      let last: number | null = null;
+      for (const n of way) {
+        last = this.store.addNode(leaf.trail, last, n.url, n.site);
+        this.store.run('update nodes set title=?, at=?, dwell=? where id=?', n.title, n.at, n.dwell, last);
+      }
+      this.store.run('update leaves set trail=?, node=? where id=?', leaf.trail, last, leaf.id);
+      this.store.run('update trails set title=? where id=?', way.at(-1)?.title ?? '', leaf.trail);
+      leaf.node = last; leaf.intent = null;
+    }
+    this.store.run('update trails set tracked=0 where id=?', trail);
+    this.push();
+  }
+  /** Sites no open tab has been to any more lose what they stored. */
+  #release(sites: Iterable<string>) {
+    const open = [...this.leaves.values()];
+    for (const site of sites) if (!open.some(l => l.been.has(site) || l.hops.has(site))) void this.jars.compost(site);
   }
   show(leaf: Leaf) {
     if (this.finding) this.find(null);
@@ -126,8 +155,8 @@ export class Browser {
     if (!siblings.length) {
       this.store.run('update trails set closed_at=? where id=?', Date.now(), leaf.trail);
       this.store.run('delete from trails where id=? and not exists(select 1 from nodes where trail=trails.id)', leaf.trail);
-      void this.jars.compost(leaf.trail);
     }
+    this.#release([...leaf.been, ...leaf.hops]);
     if (this.current === leaf) {
       const recent = (siblings.length ? siblings : [...this.leaves.values()]).sort((a, b) => b.usedAt - a.usedAt)[0];
       this.current = null;
@@ -167,7 +196,8 @@ export class Browser {
     leaf.intent = opts.node ?? null;
     leaf.error = null;
     this.#drop(leaf, 'next');
-    const jar = copy ? null : this.jars.for(leaf.trail, siteOf(url));
+    const jar = copy ? null : this.jars.for(siteOf(url));
+    if (jar && !leaf.been.has(jar.site)) leaf.hops.add(jar.site);
     let pane = leaf.pane;
     if (!pane || pane.jar !== jar || copy) pane = leaf.next = this.#pane(leaf, jar);
     pane.crossing = opts.referrer && siteOf(opts.referrer) !== siteOf(url) ? opts.referrer : null;
@@ -303,6 +333,12 @@ export class Browser {
     }
     if (node?.site !== site || !inPage) this.store.visit(site);
     leaf.arrivedAt = now; leaf.read = false;
+    // A site you were only bounced through forgets you at once.
+    leaf.been.add(site);
+    if (leaf.pane?.jar) leaf.been.add(leaf.pane.jar.site);
+    const hops = [...leaf.hops].filter(s => !leaf.been.has(s));
+    leaf.hops.clear();
+    this.#release(hops);
     if (inPage) leaf.changes = null;
   }
   #arriveCopy(leaf: Leaf, file: string) {
@@ -362,7 +398,7 @@ export class Browser {
       if (!asks[permission] || !URL.canParse(details.requestingUrl)) return cb(false);
       const origin = new URL(details.requestingUrl).origin;
       if (granted.has(permission + ' ' + origin)) return cb(true);
-      void dialog.showMessageBox(this.win, { message: `Let ${origin} ${asks[permission]}?`, detail: 'Until you quit Kudzu or the trail closes.', buttons: ['Allow', 'Deny'], defaultId: 1, cancelId: 1 })
+      void dialog.showMessageBox(this.win, { message: `Let ${origin} ${asks[permission]}?`, detail: 'Until you quit Kudzu or close the last tab on this site.', buttons: ['Allow', 'Deny'], defaultId: 1, cancelId: 1 })
         .then(({ response }) => { if (response === 0) granted.add(permission + ' ' + origin); cb(response === 0); });
     });
   }
@@ -613,7 +649,11 @@ export class Browser {
     const all = this.#ordered(), i = all.indexOf(this.current!);
     if (all.length) this.show(all[(i + by + all.length) % all.length]);
   }
-  #ordered() { return [...this.leaves.values()].sort((a, b) => a.trail - b.trail || a.id - b.id); }
+  /** As the sidebar has them: tabs, then trails. */
+  #ordered() {
+    const on = new Map([...this.leaves.values()].map(l => [l.trail, +this.store.tracked(l.trail)]));
+    return [...this.leaves.values()].sort((a, b) => on.get(a.trail)! - on.get(b.trail)! || a.trail - b.trail || a.id - b.id);
+  }
   /** Returns true when the key was Kudzu's. */
   #shortcut(i: Input): boolean {
     if (i.type !== 'keyDown') return false;
@@ -640,8 +680,8 @@ export class Browser {
   #menu(leaf: Leaf, wc: WebContents, p: Electron.ContextMenuParams) {
     const items: Electron.MenuItemConstructorOptions[] = [], line = { type: 'separator' as const };
     if (isWeb(p.linkURL)) items.push(
-      { label: 'Open as a branch', click: () => this.branch(leaf, p.linkURL, false) },
-      { label: 'Open on a new trail', click: () => this.plant(p.linkURL) },
+      { label: this.store.tracked(leaf.trail) ? 'Open as a branch of this trail' : 'Open in a new tab', click: () => this.branch(leaf, p.linkURL, false) },
+      ...(this.store.tracked(leaf.trail) ? [{ label: 'Open in a tab off the trail', click: () => { this.plant(p.linkURL, true, this.#node(leaf)?.url); } }] : []),
       { label: 'Copy link', click: () => clipboard.writeText(p.linkURL) }, line);
     if (p.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, line);
     else if (p.selectionText.trim()) {
@@ -690,6 +730,8 @@ export class Browser {
       case 'show': { const l = this.leaves.get(args[0]); if (l) this.show(l); return; }
       case 'close': { const l = this.leaves.get(args[0]); if (l) this.close(l); return; }
       case 'closeTrail': for (const l of [...this.leaves.values()]) if (l.trail === args[0]) this.close(l); return;
+      case 'track': return leaf ? this.track(leaf) : undefined;
+      case 'untrack': return this.untrack(args[0]);
       case 'revive': this.setOverlay(null); return this.revive(args[0]);
       case 'trail': this.setOverlay(null); return this.openTrail(args[0]);
       case 'copy': this.setOverlay(null); return this.openCopy(args[0], args[1] ? null : leaf);
@@ -743,13 +785,18 @@ export class Browser {
     out.push(...open.slice(0, 4), ...sites);
     out.push(...this.store.search(q).map((p): Found => ({ kind: 'page', id: p.id, title: p.title, detail: p.bit, url: p.url, at: p.at })));
     out.push(...this.store.all<{ id: number; title: string; closed_at: number }>(
-      `select distinct t.id, t.title, t.closed_at from trails t join nodes n on n.trail=t.id where t.closed_at is not null
+      `select distinct t.id, t.title, t.closed_at from trails t join nodes n on n.trail=t.id where t.closed_at is not null and t.tracked
        and instr(lower(t.title || ' ' || n.title || ' ' || n.url), ?) order by t.closed_at desc limit 5`, low)
       .map((t): Found => ({ kind: 'trail', id: t.id, title: t.title || 'Untitled trail', detail: `${this.store.nodes(t.id).length} pages`, at: t.closed_at })));
+    const seen = new Set(out.map(f => f.url));
+    out.push(...this.store.all<{ url: string; title: string; site: string; at: number }>(
+      `select url, title, site, max(at) at from nodes where url like 'http%' and instr(lower(title || ' ' || url), ?) group by url order by at desc limit 12`, low)
+      .filter(n => !seen.has(n.url)).slice(0, 5).map((n): Found => ({ kind: 'past', title: n.title || n.url, detail: n.site, url: n.url, at: n.at })));
     return out;
   }
   state(): State {
-    const trails = this.store.all<{ id: number; title: string }>('select id, title from trails where closed_at is null order by id');
+    const trails = this.store.all<{ id: number; title: string; tracked: number }>('select id, title, tracked from trails where closed_at is null order by tracked, id')
+      .map(t => ({ ...t, tracked: !!t.tracked }));
     return {
       overlay: this.overlay, vaultLocked: this.vault.locked(),
       kept: this.store.all<{ site: string }>('select site from sites where jar is not null').map(r => r.site),
@@ -763,7 +810,7 @@ export class Browser {
     const page = copy ? this.store.one<PageRow>('select * from pages where id=?', +copy[1]) : web ? this.store.lastPage(url.replace(/#.*$/, '')) : undefined;
     const row = node && this.store.site(node.site);
     return {
-      leaf: leaf.id, trail: leaf.trail, url, title: node?.title ?? '', site: node?.site ?? '', host: web?.host ?? '', secure: web?.protocol === 'https:',
+      leaf: leaf.id, trail: leaf.trail, tracked: this.store.tracked(leaf.trail), url, title: node?.title ?? '', site: node?.site ?? '', host: web?.host ?? '', secure: web?.protocol === 'https:',
       loading: leaf.loading, error: leaf.error, canBack: !!node?.parent, canForward: !!node && this.store.nodes(leaf.trail).some(n => n.parent === node.id),
       jar: copy ? 'copy' : !node ? 'none' : row?.jar ? 'kept' : 'throwaway', guest: leaf.guest,
       remember: !!node && this.store.remembers(node.site), remembered: !copy && page ? page.id : null, shield: (row?.shield ?? 1) === 1, mods: node ? this.#modCount(node.site) : 0,
@@ -779,7 +826,7 @@ export class Browser {
       this.#dirty = false;
       if (this.win.isDestroyed() || this.ui.webContents.isDestroyed()) return;
       this.ui.webContents.send('state', this.state());
-      this.win.setTitle(`${(this.current && this.#node(this.current)?.title) || 'New trail'} · Kudzu`);
+      this.win.setTitle(`${(this.current && this.#node(this.current)?.title) || 'New tab'} · Kudzu`);
     }, 16);
   }
   #soon: NodeJS.Timeout | null = null;
