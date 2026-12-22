@@ -1,27 +1,46 @@
+import { chmodSync, existsSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { NodeInfo, SiteInfo } from '../shared/types.ts';
+import { DEFAULTS, type Settings } from '../shared/settings.ts';
+import { siteOf } from '../shared/site.ts';
+import type { BookmarkInfo, NodeInfo, SiteInfo, VisitInfo } from '../shared/types.ts';
 
-export interface SiteRow { site: string; visits: number; dwell: number; first_at: number; last_at: number; jar: string | null; remember: number | null; shield: number }
+export interface SiteRow { site: string; visits: number; dwell: number; first_at: number; last_at: number; kept: number; remember: number | null; shield: number }
 export interface PageRow { id: number; url: string; site: string; title: string; at: number; seen_at: number; hash: string; text: string }
 export interface LoginRow { id: number; origin: string; username: string; secret: Uint8Array; used_at: number | null }
+export const BAR = 1, OTHER = 2; // the two bookmark folders that are always there
 
 /** Everything Kudzu knows, in one SQLite file. */
 export class Store {
   db: DatabaseSync;
+  settings: Settings;
+
   constructor(file: string) {
     this.db = new DatabaseSync(file);
+    const has = (table: string, column: string) => !!this.one(`select 1 from pragma_table_info('${table}') where name=?`, column);
+    const old = has('leaves', 'id');
+    if (old && !existsSync(file + '.before-upgrade')) { this.db.prepare('vacuum into ?').run(file + '.before-upgrade'); chmodSync(file + '.before-upgrade', 0o600); }
     this.db.exec(`
       pragma journal_mode = wal; pragma foreign_keys = on; pragma secure_delete = on;
-      create table if not exists trails(id integer primary key, title text not null default '', opened_at int not null, closed_at int, tracked int not null default 0);
+      create table if not exists trails(id integer primary key, title text not null default '', opened_at int not null, closed_at int, tracked int not null default 1);
       create table if not exists nodes(id integer primary key, trail int not null references trails on delete cascade,
         parent int references nodes on delete set null, url text not null, title text not null default '', site text not null,
         at int not null, dwell int not null default 0);
       create index if not exists nodes_trail on nodes(trail);
-      create index if not exists nodes_site on nodes(site);
-      create table if not exists leaves(id integer primary key, trail int not null references trails on delete cascade,
-        node int references nodes on delete set null, used_at int not null);
+      create table if not exists visits(id integer primary key, url text not null, title text not null default '', site text not null,
+        at int not null, dwell int not null default 0, n int not null default 1);
+      create index if not exists visits_at on visits(at); create index if not exists visits_url on visits(url); create index if not exists visits_site on visits(site);
       create table if not exists sites(site text primary key, visits int not null default 0, dwell int not null default 0,
-        first_at int not null, last_at int not null, jar text, remember int, shield int not null default 1);
+        first_at int not null, last_at int not null, kept int not null default 0, remember int, shield int not null default 1);
+      create table if not exists origins(origin text primary key, site text not null);
+      create table if not exists permissions(origin text not null, site text not null, what text not null, allow int not null, primary key(origin, what));
+      create table if not exists icons(origin text primary key, data text not null, at int not null);
+      create table if not exists bookmarks(id integer primary key, parent int references bookmarks on delete cascade, pos real not null, title text not null, url text, at int not null);
+      create index if not exists bookmarks_url on bookmarks(url);
+      insert or ignore into bookmarks values(1, null, 1, 'Bookmarks bar', null, 0), (2, null, 2, 'Other bookmarks', null, 0);
+      create table if not exists downloads(id integer primary key, url text not null, path text not null, got int not null, size int not null, state text not null, at int not null);
+      create table if not exists settings(key text primary key, value text not null);
+      create table if not exists windows(id integer primary key, data text not null);
+      create table if not exists tabs(id integer primary key, win int not null, pos int not null, data text not null);
       create table if not exists pages(id integer primary key, url text not null, site text not null, title text not null,
         at int not null, seen_at int not null, hash text not null, text text not null);
       create index if not exists pages_url on pages(url, at);
@@ -33,40 +52,95 @@ export class Store {
       create table if not exists logins(id integer primary key, origin text not null, username text not null, secret blob not null,
         created_at int not null, used_at int, unique(origin, username));
     `);
-    if (!this.one(`select 1 from pragma_table_info('trails') where name='tracked'`)) { // made before trails were something you turn on
-      this.db.exec(`alter table trails add column tracked int not null default 0;
-        update trails set tracked=1 where (select count(*) from leaves where trail=trails.id) > 1`);
-    }
+    if (old) this.#upgrade(has);
+    this.settings = { ...DEFAULTS };
+    for (const { key, value } of this.all<{ key: string; value: string }>('select key, value from settings'))
+      if (key in DEFAULTS) (this.settings as Record<string, unknown>)[key] = JSON.parse(value);
+  }
+  /** From the first versions, where each tab was a tree of pages and each site had a session of its own. */
+  #upgrade(has: (t: string, c: string) => boolean) {
+    this.tx(() => {
+      if (!has('sites', 'kept')) this.db.exec('alter table sites add column kept int not null default 0');
+      if (!has('trails', 'tracked')) this.db.exec('alter table trails add column tracked int not null default 0; update trails set tracked=1 where (select count(*) from leaves where trail=trails.id) > 1');
+      // Written down with the rest: the cookies in these sessions are still to be moved, and nothing else says whose they were.
+      this.run("insert or replace into settings values('oldJars', ?)", JSON.stringify(this.all('select site, jar from sites where jar is not null')));
+      this.db.exec(`update sites set kept=1 where jar is not null; alter table sites drop column jar;
+        insert into visits(url, title, site, at, dwell) select url, title, site, at, dwell from nodes where url like 'http%' order by at`);
+      this.run('insert or replace into windows values(1, ?)', '{}');
+      let pos = 0;
+      for (const leaf of this.all<{ trail: number; node: number | null }>('select trail, node from leaves order by trail, id')) {
+        const way: NodeInfo[] = [];
+        for (let n = leaf.node === null ? undefined : this.node(leaf.node); n; n = n.parent ? this.node(n.parent) : undefined) if (n.url.startsWith('http')) way.unshift(n);
+        if (!way.length) continue;
+        const tracked = this.one<{ tracked: number }>('select tracked from trails where id=?', leaf.trail)!.tracked;
+        this.run('insert into tabs(win, pos, data) values(1, ?, ?)', pos++, JSON.stringify({ entries: way.map(n => ({ url: n.url, title: n.title })), index: way.length - 1,
+          ...(tracked ? { trail: leaf.trail, way: way.map(n => n.id) } : {}) }));
+      }
+      this.db.exec('delete from trails where not tracked; drop table leaves');
+    });
+  }
+  tx<T>(fn: () => T): T {
+    if (this.db.isTransaction) return fn(); // part of the one that is going
+    this.db.exec('begin');
+    try { const r = fn(); this.db.exec('commit'); return r; } catch (e) { this.db.exec('rollback'); throw e; }
   }
   all<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).all(...args) as T[]; }
   one<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).get(...args) as T | undefined; }
   run(sql: string, ...args: SQLInputValue[]) { return Number(this.db.prepare(sql).run(...args).lastInsertRowid); }
+  set<K extends keyof Settings>(key: K, value: Settings[K]) {
+    if (!(key in DEFAULTS) || typeof value !== typeof DEFAULTS[key]) return;
+    this.settings[key] = value;
+    this.run('insert or replace into settings values(?,?)', key, JSON.stringify(value));
+  }
 
-  // Trails: a trail is a vine, its nodes the pages, its leaves the ends that are still open.
-  addTrail(tracked = false) { return this.run('insert into trails(opened_at, tracked) values(?,?)', Date.now(), tracked ? 1 : 0); }
-  tracked(trail: number) { return !!this.one<{ tracked: number }>('select tracked from trails where id=?', trail)?.tracked; }
+  // Trails
+  addTrail(title = '') { return this.run('insert into trails(opened_at, title, tracked) values(?,?,1)', Date.now(), title); }
   nodes(trail: number) { return this.all<NodeInfo>('select id, parent, url, title, site, at, dwell from nodes where trail=? order by id', trail); }
   node(id: number) { return this.one<NodeInfo & { trail: number }>('select id, trail, parent, url, title, site, at, dwell from nodes where id=?', id); }
-  addNode(trail: number, parent: number | null, url: string, site: string) {
-    return this.run('insert into nodes(trail, parent, url, site, at) values(?,?,?,?,?)', trail, parent, url, site, Date.now());
+  addNode(trail: number, parent: number | null, url: string, title = '') {
+    return this.run('insert into nodes(trail, parent, url, title, site, at) values(?,?,?,?,?,?)', trail, parent, url, title, siteOf(url), Date.now());
+  }
+
+  // History
+  visit(url: string, site: string, title = '') {
+    this.touchSite(site);
+    this.run('update sites set visits = visits + 1, last_at = ? where site = ?', Date.now(), site);
+    return this.run('insert into visits(url, site, title, at) values(?,?,?,?)', url, site, title, Date.now());
+  }
+  history(query: string, before: number, limit: number): VisitInfo[] {
+    return this.all<VisitInfo>(`select id, url, title, site, at, ${ICON('visits.url')} icon from visits where at < ? and instr(lower(title || ' ' || url), ?) order by at desc limit ?`, before, query.trim().toLowerCase(), limit);
+  }
+  /** Addresses for what was typed: often and lately beats once and long ago; a host that starts with it beats all. */
+  suggest(text: string, limit: number) {
+    const words = text.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
+    if (!words.length) return [];
+    return this.all<{ url: string; title: string; site: string; at: number; icon: string | null; starts: number }>(
+      `select url, title, site, max(at) at, ${ICON('visits.url')} icon,
+        (replace(replace(replace(url, 'https://', ''), 'http://', ''), 'www.', '') like ? escape '\\') starts from visits
+       where ${words.map(() => "instr(lower(url || ' ' || title), ?)").join(' and ')} group by url
+       order by starts desc, sum(n) * 1.0 / (1 + (? - max(at)) / 6e8) desc, length(url) limit ?`,
+      text.trim().toLowerCase().replace(/[\\%_]/g, '\\$&') + '%', ...words, Date.now(), limit);
   }
 
   // Sites
   site(site: string) { return this.one<SiteRow>('select * from sites where site=?', site); }
   touchSite(site: string) {
     const now = Date.now();
-    this.run(`insert into sites(site, first_at, last_at) values(?,?,?) on conflict(site) do nothing`, site, now, now);
+    this.run('insert into sites(site, first_at, last_at) values(?,?,?) on conflict(site) do nothing', site, now, now);
   }
-  visit(site: string) {
-    this.touchSite(site);
-    this.run('update sites set visits = visits + 1, last_at = ? where site = ?', Date.now(), site);
-  }
+  kept(site: string) { return !!this.site(site)?.kept; }
   sites(): SiteInfo[] {
     return this.all<SiteRow>('select * from sites where visits > 0 order by first_at').map(s =>
-      ({ site: s.site, visits: s.visits, dwell: s.dwell, first: s.first_at, last: s.last_at, kept: !!s.jar }));
+      ({ site: s.site, visits: s.visits, dwell: s.dwell, first: s.first_at, last: s.last_at, kept: !!s.kept }));
   }
   /** Pages are remembered by default, except on sites that know who you are. */
-  remembers(site: string) { const s = this.site(site); return s?.remember == null ? !s?.jar : !!s.remember; }
+  remembers(site: string) { const s = this.site(site); return s?.remember == null ? this.settings.remember && !s?.kept : !!s.remember; }
+
+  // Bookmarks
+  bookmarks() { return this.all<BookmarkInfo>(`select id, parent, title, url, ${ICON('bookmarks.url')} icon from bookmarks where parent is not null order by parent, pos`); }
+  addBookmark(parent: number, title: string, url: string | null, at = Date.now()) {
+    return this.run('insert into bookmarks(parent, pos, title, url, at) values(?, (select coalesce(max(pos), 0) + 1 from bookmarks where parent=?), ?, ?, ?)', parent, parent, title, url, at);
+  }
 
   // The archive
   lastPage(url: string) { return this.one<PageRow>('select * from pages where url=? order by at desc limit 1', url); }
@@ -85,3 +159,5 @@ export class Store {
     return all.length || terms.length < 2 ? all : find(terms.filter((_, i) => words[i].length > 2).join(' OR ') || terms[0]);
   }
 }
+/** The icon kept for the origin of a url column. */
+const ICON = (url: string) => `(select data from icons where origin = substr(${url}, 1, instr(substr(${url}, 9) || '/', '/') + 7))`;

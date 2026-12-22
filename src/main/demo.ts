@@ -10,28 +10,23 @@ export function seedDemo(store: Store) {
     ['threejs.org', 52, 235, 70], ['bandcamp.com', 27, 210, 24, true], ['gutenberg.org', 7, 180, 140], ['allrecipes.com', 5, 150, 118],
     ['nasa.gov', 11, 120, 33], ['lobste.rs', 23, 90, 9], ['electronjs.org', 17, 14, 0], ['sqlite.org', 6, 8, 2],
   ];
-  for (const [site, visits, first, last, kept] of sites)
-    store.run('insert into sites(site, visits, dwell, first_at, last_at, jar) values(?,?,?,?,?,?)', site, visits, visits * 40_000, now - first * day, now - last * day, kept ? 'jar-' + '0'.repeat(16 - 4) + String(visits).padStart(4, '0') : null);
-  const grow = (trail: number, parent: number | null, url: string, title: string) => {
-    const id = store.addNode(trail, parent, url, new URL(url).hostname.split('.').slice(-2).join('.'));
-    store.run('update nodes set title=? where id=?', title, id);
-    return id;
-  };
-  const leaf = (trail: number, node: number, ago: number) => store.run('insert into leaves(trail, node, used_at) values(?,?,?)', trail, node, now - ago);
-  const wiki = 'https://en.wikipedia.org/wiki/';
-  let t = store.addTrail(true);
-  store.run('update trails set title=? where id=?', 'Kudzu in the United States', t);
-  let a = grow(t, null, wiki + 'Kudzu', 'Kudzu'), b = grow(t, a, wiki + 'Kudzu_in_the_United_States', 'Kudzu in the United States');
-  const soil = grow(t, b, wiki + 'Soil_Conservation_Service', 'Natural Resources Conservation Service'), dust = grow(t, soil, wiki + 'Dust_Bowl', 'Dust Bowl');
-  const bug = grow(t, b, wiki + 'Megacopta_cribraria', 'Megacopta cribraria'), goat = grow(t, b, wiki + 'Conservation_grazing', 'Conservation grazing');
-  const goats = grow(t, goat, wiki + 'Goat', 'Goat');
-  leaf(t, dust, 5e6); leaf(t, bug, 4e6); leaf(t, goats, 3e6);
-  for (const [url, title, ago] of [['https://news.ycombinator.com/', 'Hacker News', 9e6], ['https://kottke.org/', 'kottke.org', 8e6], ['https://github.com/', 'GitHub', 7e6]] as const) {
-    t = store.addTrail();
-    leaf(t, grow(t, null, url, title), ago);
+  for (const [site, visits, first, last, kept] of sites) {
+    store.run('insert into sites(site, visits, dwell, first_at, last_at, kept) values(?,?,?,?,?,?)', site, visits, visits * 40_000, now - first * day, now - last * day, kept ? 1 : 0);
+    store.run('insert into visits(url, title, site, at, n) values(?,?,?,?,?)', `https://${site}/`, site, site, now - last * day, visits);
   }
-  t = store.addTrail();
-  a = grow(t, null, 'https://www.electronjs.org/docs/latest/api/web-contents-view', 'WebContentsView | Electron');
-  b = grow(t, a, 'https://www.electronjs.org/docs/latest/api/session', 'session | Electron');
-  leaf(t, b, 2e6);
+  const wiki = 'https://en.wikipedia.org/wiki/';
+  store.run('insert into windows values(1, ?)', '{}');
+  let pos = 0;
+  const tab = (data: object) => store.run('insert into tabs(win, pos, data) values(1, ?, ?)', pos++, JSON.stringify(data));
+  const page = (url: string, title: string) => ({ url, title });
+  tab({ entries: [page('https://github.com/', 'GitHub')], index: 0, pinned: true });
+  for (const [url, title] of [['https://news.ycombinator.com/', 'Hacker News'], ['https://kottke.org/', 'kottke.org'], ['https://www.electronjs.org/docs/latest/api/session', 'session | Electron']]) tab({ entries: [page(url, title)], index: 0 });
+  const t = store.addTrail('Kudzu in the United States'), grow = (parent: number | null, path: string, title: string) => store.addNode(t, parent, wiki + path, title);
+  const a = grow(null, 'Kudzu', 'Kudzu'), b = grow(a, 'Kudzu_in_the_United_States', 'Kudzu in the United States');
+  const soil = grow(b, 'Soil_Conservation_Service', 'Natural Resources Conservation Service'), dust = grow(soil, 'Dust_Bowl', 'Dust Bowl');
+  const bug = grow(b, 'Megacopta_cribraria', 'Megacopta cribraria'), goat = grow(b, 'Conservation_grazing', 'Conservation grazing'), goats = grow(goat, 'Goat', 'Goat');
+  for (const way of [[a, b, soil, dust], [a, b, bug], [a, b, goat, goats]]) tab({ entries: way.map(id => page(store.node(id)!.url, store.node(id)!.title)), index: way.length - 1, trail: t, way });
+  tab({ inner: 'start' });
+  const folder = store.addBookmark(1, 'Reading', null);
+  for (const [parent, title, url] of [[1, 'Wikipedia', 'https://www.wikipedia.org/'], [1, 'MDN', 'https://developer.mozilla.org/'], [folder, 'Atlas Obscura', 'https://www.atlasobscura.com/'], [folder, 'Project Gutenberg', 'https://www.gutenberg.org/']] as const) store.addBookmark(parent, title, url);
 }

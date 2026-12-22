@@ -14,7 +14,8 @@
     "check": "tsc --noEmit",
     "test": "npm run build && node --test test/*.test.mjs",
     "start": "npm run build && node scripts/start.mjs",
-    "demo": "npm run build && node scripts/start.mjs --demo"
+    "demo": "npm run build && node scripts/start.mjs --demo",
+    "desktop": "npm run build && node scripts/desktop.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -29,5 +30,6 @@
     "@ghostery/adblocker-electron": "^2.20.3",
     "@mozilla/readability": "^0.6.0",
     "tldts": "^7.6.10"
-  }
+  },
+  "desktopName": "kudzu.desktop"
 }

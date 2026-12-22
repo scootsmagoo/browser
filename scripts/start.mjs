@@ -17,4 +17,4 @@ Electron is reinstalled), then start Kudzu again:
     process.exit(1);
   }
 }
-spawn(electron, ['.', ...process.argv.slice(2)], { stdio: 'inherit' }).on('exit', code => process.exit(code ?? 0));
+spawn(electron, [join(import.meta.dirname, '..'), ...process.argv.slice(2)], { stdio: 'inherit' }).on('exit', code => process.exit(code ?? 0));

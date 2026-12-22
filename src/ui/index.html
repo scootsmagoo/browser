@@ -4,8 +4,12 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:">
 <title>Kudzu</title>
 <link rel="stylesheet" href="style.css">
-<aside id="side"><header><button id="new" title="New tab (Ctrl+T)">New tab</button></header><nav id="vines" aria-label="Tabs"></nav><footer id="foot"></footer></aside>
+<aside id="side">
+  <header><button id="new" title="New tab (Ctrl+T)">New tab</button><button id="find-tab" class="text" title="Find an open tab (Ctrl+Shift+A)">Find</button><button id="hide" class="text" title="Hide the tabs (Ctrl+Shift+S)">Hide</button></header>
+  <nav id="tabs" aria-label="Tabs"></nav><footer id="foot"></footer><div id="grip" title="Drag to resize"></div>
+</aside>
 <div id="bar" role="toolbar" aria-label="Page"></div>
+<div id="marks" role="toolbar" aria-label="Bookmarks" hidden></div>
 <div id="notice" hidden></div>
 <main id="ground"></main>
 <div id="over" hidden></div>

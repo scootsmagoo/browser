@@ -32,30 +32,55 @@ export async function start(profile = newProfile(), { args = [], env = {} } = {}
   const log = [];
   app.process().stderr.on('data', d => log.push(String(d)));
   const run = (fn, arg) => app.evaluate(fn, arg);
-  const until = async (what, fn, arg, ms = 8000) => {
+  const until = async (what, fn, arg, ms = 5000) => {
     const end = Date.now() + ms;
     for (;;) {
       const got = await run(fn, arg).catch(e => { if (Date.now() > end) throw e; });
       if (got) return got;
-      if (Date.now() > end) throw new Error(`waited for ${what}; now at ${JSON.stringify(await state().then(s => ({ url: s.current?.url, error: s.current?.error, loading: s.current?.loading })))}\n${log.join('').slice(-600)}`);
+      if (Date.now() > end) throw new Error(`waited for ${what}; now at ${JSON.stringify(await state().then(s => ({ tabs: s.tabs.map(t => t.url || t.inner), url: s.current?.url, error: s.current?.error, loading: s.current?.loading, overlay: s.overlay })).catch(e => e.message))}\n${log.join('').slice(-600)}`);
       await new Promise(r => setTimeout(r, 40));
     }
   };
-  const state = () => run(() => globalThis.browser.state());
-  const act = (name, ...a) => run((_e, [n, x]) => globalThis.browser.act(n, x), [name, a]);
-  const at = url => until(`arrival at ${url}`, (_e, u) => { const c = globalThis.browser.state().current; return c?.url === u && !c.loading && c; }, url);
-  const go = async (url, plant = false) => { await act('open', url, plant); return at(url); };
+  // Everything here is about the window in front, as for a person.
+  const state = () => run(() => globalThis.kudzu.front.state());
+  const act = (name, ...a) => run((_e, [n, x]) => globalThis.kudzu.act(globalThis.kudzu.front, n, x), [name, a]);
+  const at = url => until(`arrival at ${url}`, (_e, u) => { const s = globalThis.kudzu.front.state(), c = s.current; return c?.url === u && !c.loading && s; }, url);
+  /** Go there in this tab, or in a new one. */
+  const go = async (url, elsewhere = false) => { await act('visit', url, elsewhere); return at(url); };
   /** Run in the current page, as the page. */
-  const page = code => run((_e, c) => globalThis.browser.current.pane.view.webContents.executeJavaScript(c, true), code);
+  const page = code => run((_e, c) => globalThis.kudzu.front.active.wc.executeJavaScript(c, true), code);
   /** Run in Kudzu's own interface. */
-  const ui = code => run((_e, c) => globalThis.browser.ui.webContents.executeJavaScript(c, true), code);
-  /** A click counts as one only when the browser saw the mouse. */
-  const click = async sel => {
-    await page('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))'); // Chromium drops input until a page has been drawn
-    const p = await page(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
-    await run((_e, p) => { const wc = globalThis.browser.current.pane.view.webContents; globalThis.browser.current.gestureAt = Date.now(); for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, ...p, button: 'left', clickCount: 1 }); }, p);
+  const ui = code => run((_e, c) => globalThis.kudzu.front.ui.webContents.executeJavaScript(c, true), code);
+  /** The mouse, as Chromium's own input: button is left, middle, right, back or forward. */
+  const mouse = (where, p, o = {}) => run(async (_e, { where, p, button, ctrl, shift }) => {
+    const win = globalThis.kudzu.front, wc = where === 'ui' ? win.ui.webContents : win.active.wc;
+    if (!wc.debugger.isAttached()) wc.debugger.attach();
+    const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0), bit = { left: 1, right: 2, middle: 4, back: 8, forward: 16 }[button];
+    await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...p, modifiers });
+    await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...p, button, buttons: bit, clickCount: 1, modifiers }).catch(() => {});
+    // The page may be gone by now: Back is acted on as the button comes up.
+    await wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...p, button, buttons: 0, clickCount: 1, modifiers }).catch(() => {});
+  }, { where, p, button: 'left', ...o });
+  const spot = (where, sel) => (where === 'ui' ? ui : page)(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return r(null); const b = e.getBoundingClientRect(); r({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }); })))`);
+  const click = async (sel, o) => { const p = await spot('page', sel); if (!p) throw new Error(`no ${sel} on the page`); await mouse('page', p, o); };
+  const press = async (sel, o) => {
+    for (let i = 0; ; i++) { const p = await spot('ui', sel); if (p) return mouse('ui', p, o); if (i > 40) throw new Error(`no ${sel} in the interface`); await wait(50); }
   };
-  await until('the first leaf', () => !!globalThis.browser?.current);
-  return { app, profile, run, until, state, act, at, go, page, ui, click, log, quit: () => app.close(), end: async () => { await app.close().catch(() => {}); rmSync(profile, { recursive: true, force: true }); } };
+  /** A key, given to whatever has the keyboard. */
+  const key = (code, ...modifiers) => run((_e, { code, modifiers }) => {
+    const win = globalThis.kudzu.front, wc = win.overlay || win.finding || !win.active?.wc || win.active.inner ? win.ui.webContents : win.active.wc;
+    for (const type of ['keyDown', ...(code === 'Return' || (code.length === 1 && !modifiers.includes('control')) ? ['char'] : []), 'keyUp']) wc.sendInputEvent({ type, keyCode: type === 'char' && code === 'Return' ? '\r' : code, modifiers });
+  }, { code, modifiers });
+  /** Wait until something is true of the interface as it is drawn. */
+  const drawn = code => until(code, (_e, c) => globalThis.kudzu.front.ui.webContents.executeJavaScript(c, true), code);
+  const says = (id, words) => drawn(`${words}.test(document.getElementById(${JSON.stringify(id)}).innerText)`);
+  const type = async text => { for (const c of text) await key(c); };
+  /** Type into a field of the page, once it has been drawn: Chromium drops keys that come before a page's first picture. */
+  const write = async (id, text) => { await page(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => { document.getElementById(${JSON.stringify(id)}).focus(); r(0); })))`); await type(text); };
+  const urls = async () => (await state()).tabs.map(t => t.url || t.inner);
+  /** Choose from the menu that was opened last. */
+  const choose = label => run((_e, label) => { const find = items => { for (const i of items) { if (i.label === label) return i; const s = i.submenu && find(i.submenu); if (s) return s; } }; const m = globalThis.kudzu.menus.last, i = find(m); if (!i) throw new Error(`no "${label}" in ${m.map(i => i.label)}`); i.click(); }, label);
+  await until('the first tab', () => !!globalThis.kudzu?.front?.active && !globalThis.kudzu.front.ui.webContents.isLoading());
+  return { app, profile, run, until, state, act, at, go, page, ui, mouse, click, press, key, type, write, urls, choose, drawn, says, log, quit: async () => { await app.close(); }, end: async () => { await app.close().catch(() => {}); rmSync(profile, { recursive: true, force: true }); } };
 }
 export const wait = ms => new Promise(r => setTimeout(r, ms));
