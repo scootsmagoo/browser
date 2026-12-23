@@ -1,0 +1,18 @@
+/* The list under a field: a view of its own, laid over the page. The heights are known to fill.ts. */
+body.list-view { display: block; height: 100vh; padding: 2px 8px 10px; } body.list-view.above { padding: 10px 8px 2px; }
+#list { height: 100%; overflow: hidden auto; padding: 4px; background: var(--raised); border-radius: 9px; box-shadow: 0 0 0 1px var(--line), 0 3px 9px rgb(8 20 16 / .3); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+#list .head { height: 26px; padding: 7px 8px 0; font-size: 12.5px; color: var(--soft); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#list button { width: 100%; height: 44px; display: flex; align-items: center; gap: 10px; padding: 2px 10px 0; text-align: left; background: none; } #list button.at { background: var(--lift); } #list .icon { color: var(--leaf); margin-top: -2px; }
+.what { min-width: 0; flex: 1; display: grid; } .what > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.3; } .what > span { font-size: 12.5px; color: var(--soft); } .what > .code { font-family: 'Overpass Mono', monospace; color: var(--ink); }
+#list .foot { height: 34px; color: var(--soft); } #list .foot b { font-weight: 500; } #list .foot .icon { color: inherit; }
+
+/* The passwords page */
+.kinds { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 14px; } .kinds button { display: flex; gap: 8px; align-items: center; padding: 6px 12px 4px; } .kinds svg { margin-top: -2px; } .kinds .on { background: var(--raised); font-weight: 650; }
+form.edit { display: grid; gap: 10px; background: var(--raised); border-radius: 11px; padding: 16px 18px; margin: 8px 0 12px; } form.edit > label { display: grid; grid-template-columns: 110px minmax(0, 420px); gap: 10px; align-items: center; } form.edit > label.tall { align-items: start; } form.edit > .pair { padding-left: 120px; } form.edit .pair input { flex: 1; }
+textarea { font: inherit; color: inherit; background: var(--lift); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px 4px; user-select: text; resize: vertical; min-width: 0; }
+.page p.error { color: var(--clay); font-weight: 600; padding: 4px 0; } .item p.error { order: 9; flex-basis: 100%; } .item.login { flex-wrap: wrap; } .login .go { flex: 1 1 200px; } .login code { min-width: 70px; } .verdict { padding-right: 8px; }
+.ask { display: flex; gap: 16px; align-items: center; margin-top: 14px; background: var(--raised); border-radius: 11px; padding: 14px 16px; font-size: 13px; } .ask p { flex: 1; } .ask button { background: var(--lift); } .lockbox { margin-top: 30px; } .lockbox .sources { margin-top: 10px; } .lockbox label { padding-left: 8px; }
+.page span.go { overflow: hidden; }
+.page .rows + .fine, .page .sources + .fine { margin-top: 10px; } .page .rows + section { margin-top: 24px; }
+.choices { display: grid; gap: 4px; } .choice { display: flex; gap: 10px; align-items: center; height: 38px; background: var(--lift); font-weight: 600; } .choice svg { margin-top: -2px; color: var(--leaf); } .sheet button:disabled { opacity: .6; }
+#notice p { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.3; }

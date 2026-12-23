@@ -22,16 +22,19 @@ export async function web(routes) {
   const { port } = server.address();
   return { port, seen, at: (site, path = '/') => `http://${site}.localhost:${port}${path}`, stop: () => { server.closeAllConnections(); server.close(); } };
 }
+/** The packaged app instead, made with `npm run package -- --folder --inspectable`. */
+const APP = process.env.KUDZU_APP;
 export const newProfile = () => mkdtempSync(join(tmpdir(), 'kudzu-test-'));
 
 export async function start(profile = newProfile(), { args = [], env = {} } = {}) {
-  const app = await _electron.launch({ colorScheme: null, executablePath: electron, cwd: resolve('.'),
+  const app = await _electron.launch({ colorScheme: null, executablePath: APP ? resolve(APP) : electron, cwd: resolve('.'),
     // No sandbox here only because Ubuntu refuses it to a freshly installed Electron; these pages are all our own.
-    args: ['.', '--no-sandbox', '--ozone-platform=headless', '--password-store=basic', '--ozone-override-screen-size=1440,900', `--user-data-dir=${profile}`, ...args],
+    args: [...(APP ? [] : ['.']), '--no-sandbox', '--ozone-platform=headless', '--password-store=basic', '--ozone-override-screen-size=1440,900', `--user-data-dir=${profile}`, ...args],
     env: { ...process.env, KUDZU_TEST: '1', KUDZU_READ_MS: '1500', KUDZU_NO_SHIELD: '1', ...env } });
   const log = [];
   app.process().stderr.on('data', d => log.push(String(d)));
-  const run = (fn, arg) => app.evaluate(fn, arg);
+  // The inspector runs what it is given at once, even in the middle of Node's own work on its timers, which breaks their queue: the browser then spins for ever. So each call waits for a turn of its own.
+  const run = (fn, arg) => app.evaluate((electron, { code, arg }) => new Promise((ok, no) => setImmediate(async () => { try { ok(await (0, eval)(`(${code})`)(electron, arg)); } catch (e) { no(e); } })), { code: String(fn), arg });
   const until = async (what, fn, arg, ms = 5000) => {
     const end = Date.now() + ms;
     for (;;) {
@@ -64,7 +67,7 @@ export async function start(profile = newProfile(), { args = [], env = {} } = {}
   const spot = (where, sel) => (where === 'ui' ? ui : page)(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return r(null); const b = e.getBoundingClientRect(); r({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }); })))`);
   const click = async (sel, o) => { const p = await spot('page', sel); if (!p) throw new Error(`no ${sel} on the page`); await mouse('page', p, o); };
   const press = async (sel, o) => {
-    for (let i = 0; ; i++) { const p = await spot('ui', sel); if (p) return mouse('ui', p, o); if (i > 40) throw new Error(`no ${sel} in the interface`); await wait(50); }
+    for (let i = 0; ; i++) { const p = await spot('ui', sel); if (p && !await ui(`document.querySelector(${JSON.stringify(sel)})?.disabled`)) return mouse('ui', p, o); if (i > 40) throw new Error(`no ${sel} in the interface`); await wait(50); }
   };
   /** A key, given to whatever has the keyboard. */
   const key = (code, ...modifiers) => run((_e, { code, modifiers }) => {

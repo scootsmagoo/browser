@@ -1,5 +1,6 @@
 import { chmodSync, existsSync } from 'node:fs';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
+import { isDamaged, isFull } from './steady.ts';
 import { DEFAULTS, type Settings } from '../shared/settings.ts';
 import { siteOf } from '../shared/site.ts';
 import type { BookmarkInfo, NodeInfo, SiteInfo, VisitInfo } from '../shared/types.ts';
@@ -20,7 +21,7 @@ export class Store {
     const old = has('leaves', 'id');
     if (old && !existsSync(file + '.before-upgrade')) { this.db.prepare('vacuum into ?').run(file + '.before-upgrade'); chmodSync(file + '.before-upgrade', 0o600); }
     this.db.exec(`
-      pragma journal_mode = wal; pragma foreign_keys = on; pragma secure_delete = on;
+      pragma journal_mode = wal; pragma synchronous = normal; pragma foreign_keys = on; pragma secure_delete = on;
       create table if not exists trails(id integer primary key, title text not null default '', opened_at int not null, closed_at int, tracked int not null default 1);
       create table if not exists nodes(id integer primary key, trail int not null references trails on delete cascade,
         parent int references nodes on delete set null, url text not null, title text not null default '', site text not null,
@@ -82,11 +83,27 @@ export class Store {
   tx<T>(fn: () => T): T {
     if (this.db.isTransaction) return fn(); // part of the one that is going
     this.db.exec('begin');
-    try { const r = fn(); this.db.exec('commit'); return r; } catch (e) { this.db.exec('rollback'); throw e; }
+    try { const r = fn(); if (this.db.isTransaction) this.db.exec('commit'); return r; } catch (e) { this.#marks = null; if (this.db.isTransaction) this.db.exec('rollback'); if (isDamaged(e) || isFull(e)) this.trouble(e); throw e; }
   }
-  all<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).all(...args) as T[]; }
-  one<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).get(...args) as T | undefined; }
-  run(sql: string, ...args: SQLInputValue[]) { return Number(this.db.prepare(sql).run(...args).lastInsertRowid); }
+  #ready = new Map<string, StatementSync>(); #marks: BookmarkInfo[] | null = null;
+  /** Made ready once: the same few are asked for all day. */
+  #prepare(sql: string) {
+    let q = this.#ready.get(sql);
+    if (!q) { if (this.#ready.size > 300) this.#ready.clear(); this.#ready.set(sql, q = this.db.prepare(sql)); }
+    return q;
+  }
+  /** Called when the file cannot be read or written. */
+  trouble: (e: unknown) => void = () => {};
+  #try<T>(sql: string, fn: (q: StatementSync) => T): T {
+    try { return fn(this.#prepare(sql)); } catch (e) { if (isDamaged(e) || isFull(e)) this.trouble(e); throw e; }
+  }
+  all<T>(sql: string, ...args: SQLInputValue[]) { return this.#try(sql, q => q.all(...args)) as T[]; }
+  one<T>(sql: string, ...args: SQLInputValue[]) { return this.#try(sql, q => q.get(...args)) as T | undefined; }
+  run(sql: string, ...args: SQLInputValue[]) {
+    if (/\b(bookmarks|icons)\b/.test(sql)) this.#marks = null;
+    // What is only noted along the way must not keep a page from opening when the disk is full. What was asked for has to fail.
+    try { return Number(this.#try(sql, q => q.run(...args)).lastInsertRowid); } catch (e) { if (isFull(e) && NOTED.test(sql)) return 0; throw e; }
+  }
   set<K extends keyof Settings>(key: K, value: Settings[K]) {
     if (!(key in DEFAULTS) || typeof value !== typeof DEFAULTS[key]) return;
     this.settings[key] = value;
@@ -98,28 +115,20 @@ export class Store {
   nodes(trail: number) { return this.all<NodeInfo>('select id, parent, url, title, site, at, dwell from nodes where trail=? order by id', trail); }
   node(id: number) { return this.one<NodeInfo & { trail: number }>('select id, trail, parent, url, title, site, at, dwell from nodes where id=?', id); }
   addNode(trail: number, parent: number | null, url: string, title = '') {
-    return this.run('insert into nodes(trail, parent, url, title, site, at) values(?,?,?,?,?,?)', trail, parent, url, title, siteOf(url), Date.now());
+    return this.run('insert into nodes(trail, parent, url, title, site, at) values(?,?,?,?,?,?)', trail, parent || null, url, title, siteOf(url), Date.now());
   }
 
   // History
+  visited: (url: string) => void = () => {};
   visit(url: string, site: string, title = '') {
     this.touchSite(site);
     this.run('update sites set visits = visits + 1, last_at = ? where site = ?', Date.now(), site);
-    return this.run('insert into visits(url, site, title, at) values(?,?,?,?)', url, site, title, Date.now());
+    const id = this.run('insert into visits(url, site, title, at) values(?,?,?,?)', url, site, title, Date.now());
+    this.visited(url);
+    return id;
   }
   history(query: string, before: number, limit: number): VisitInfo[] {
     return this.all<VisitInfo>(`select id, url, title, site, at, ${ICON('visits.url')} icon from visits where at < ? and instr(lower(title || ' ' || url), ?) order by at desc limit ?`, before, query.trim().toLowerCase(), limit);
-  }
-  /** Addresses for what was typed: often and lately beats once and long ago; a host that starts with it beats all. */
-  suggest(text: string, limit: number) {
-    const words = text.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
-    if (!words.length) return [];
-    return this.all<{ url: string; title: string; site: string; at: number; icon: string | null; starts: number }>(
-      `select url, title, site, max(at) at, ${ICON('visits.url')} icon,
-        (replace(replace(replace(url, 'https://', ''), 'http://', ''), 'www.', '') like ? escape '\\') starts from visits
-       where ${words.map(() => "instr(lower(url || ' ' || title), ?)").join(' and ')} group by url
-       order by starts desc, sum(n) * 1.0 / (1 + (? - max(at)) / 6e8) desc, length(url) limit ?`,
-      text.trim().toLowerCase().replace(/[\\%_]/g, '\\$&') + '%', ...words, Date.now(), limit);
   }
 
   // Sites
@@ -137,7 +146,7 @@ export class Store {
   remembers(site: string) { const s = this.site(site); return s?.remember == null ? this.settings.remember && !s?.kept : !!s.remember; }
 
   // Bookmarks
-  bookmarks() { return this.all<BookmarkInfo>(`select id, parent, title, url, ${ICON('bookmarks.url')} icon from bookmarks where parent is not null order by parent, pos`); }
+  bookmarks() { return this.#marks ??= this.all<BookmarkInfo>(`select id, parent, title, url, ${ICON('bookmarks.url')} icon from bookmarks where parent is not null order by parent, pos`); }
   addBookmark(parent: number, title: string, url: string | null, at = Date.now()) {
     return this.run('insert into bookmarks(parent, pos, title, url, at) values(?, (select coalesce(max(pos), 0) + 1 from bookmarks where parent=?), ?, ?, ?)', parent, parent, title, url, at);
   }
@@ -149,11 +158,12 @@ export class Store {
     if (!words) return [];
     // Quoted words so that nothing typed is read as FTS syntax; the last one may still be half typed.
     const terms = words.map((w, i) => `"${w}"${i === words.length - 1 ? '*' : ''}`);
-    const find = (match: string) => this.all<{ id: number; url: string; title: string; at: number; bit: string }>(
-      `select p.id, p.url, p.title, p.at, snippet(pages_fts, 1, char(2), char(3), ' … ', 18) bit
-       from pages_fts join pages p on p.id = pages_fts.rowid
-       where pages_fts match ? and p.id = (select max(id) from pages q where q.url = p.url)
-       order by bm25(pages_fts, 6.0, 1.0) limit ?`, match, limit);
+    // The best few first, and only for those the work of finding out whether there is a newer copy, and which words to show.
+    const best = (match: string, few: number) => this.all<{ id: number; url: string; title: string; at: number; bit: string }>(
+      `select p.id, p.url, p.title, p.at, (select snippet(pages_fts, 1, char(2), char(3), ' … ', 18) from pages_fts where pages_fts match ?1 and rowid = p.id) bit
+       from (select rowid id, bm25(pages_fts, 6.0, 1.0) worth from pages_fts where pages_fts match ?1 order by worth limit ?3) m join pages p on p.id = m.id
+       where p.id = (select max(id) from pages q where q.url = p.url) order by m.worth limit ?2`, match, limit, few);
+    const find = (match: string) => { const got = best(match, limit * 8); return got.length < limit ? best(match, -1) : got; };
     // You remember roughly what it said, not its exact words: when no page has them all, the ones with most of them.
     const all = find(terms.join(' '));
     return all.length || terms.length < 2 ? all : find(terms.filter((_, i) => words[i].length > 2).join(' OR ') || terms[0]);
@@ -161,3 +171,4 @@ export class Store {
 }
 /** The icon kept for the origin of a url column. */
 const ICON = (url: string) => `(select data from icons where origin = substr(${url}, 1, instr(substr(${url}, 9) || '/', '/') + 7))`;
+const NOTED = /^\s*((insert (or \w+ )?into|update) (visits|nodes|sites|origins|permissions|icons|downloads)|delete from (windows|tabs))\b/;

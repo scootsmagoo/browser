@@ -1,0 +1,33 @@
+/* The list: two side by side, several chosen, what is dragged */
+.row.chosen { background: color-mix(in oklab, var(--leaf), var(--ground) 76%); } .row.chosen.here { background: color-mix(in oklab, var(--leaf), var(--lift) 72%); } .row.shown { background: color-mix(in oklab, var(--lift), var(--ground) 45%); }
+.duo { position: relative; height: 34px; flex: none; } .duo > ul { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px; height: 100%; padding: 1px; border-radius: 9px; box-shadow: inset 0 0 0 1px var(--line); } .group .duo > ul { margin: 0; padding: 1px; border: 0; }
+.duo .go { gap: 6px; padding-left: 7px; } .duo .x { position: absolute; right: 0; background: var(--lift); } .duo .row:not(:hover) .x:not(:focus-visible) { opacity: 0; }
+.group ul { grid-template-columns: minmax(0, 1fr); } .group .duo > ul { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .pins .duo .go { padding: 0; gap: 0; }
+.pins .duo { grid-column: span 2; height: 38px; } .pins .duo .row { height: 36px; }
+.land.after::before { inset: auto 6px -2px; } .pins .land.after::before { inset: 4px -4px 4px auto; } .duo.land::before { z-index: 1; } .group { position: relative; }
+.stack { position: fixed; top: -99px; left: 0; padding: 6px 12px 4px; border-radius: 8px; background: var(--lift); color: var(--ink); font-weight: 650; box-shadow: 3px 3px 0 var(--leaf); }
+.naming input { flex: 1; width: 0; height: 26px; font-weight: 700; padding: 3px 6px 1px; } .head .line { pointer-events: none; }
+
+/* What plays elsewhere */
+#player { flex: none; display: flex; align-items: center; gap: 1px; height: 38px; margin: 0 6px 2px 8px; padding-right: 2px; border-radius: 9px; background: var(--raised); } #player .go { padding-right: 0; } #player .ib { width: 28px; height: 28px; color: var(--soft); } #player .title { font-size: 13px; }
+
+/* A tab, told of */
+#card { position: fixed; z-index: 6; width: 268px; pointer-events: none; display: grid; gap: 1px; padding: 10px 13px 9px; background: var(--raised); border-radius: 11px; box-shadow: 0 0 0 1px var(--line), 0 10px 30px rgb(8 20 16 / .28); overflow: hidden; }
+#card b { font-weight: 650; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } #card .shot { margin: -10px -13px 9px; height: 158px; background: var(--lift); border-bottom: 1px solid var(--line); } #card img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+
+/* The list hidden, and slid out by the edge of the window */
+:root[data-side=off] #side { visibility: hidden; border: 0; } #edge { position: fixed; inset: 0 auto 0 0; width: 2px; z-index: 3; display: none; } :root[data-side=off][data-popup=false] #edge { display: block; }
+:root[data-out=true] #side { visibility: visible; position: fixed; inset: 0 auto 0 0; width: var(--wide); z-index: 4; border-right: 1px solid var(--line); box-shadow: 0 0 34px rgb(8 20 16 / .4); animation: out .13s ease-out; } @keyframes out { from { transform: translateX(-60%); opacity: .4; } } :root[data-out=true] #edge { display: none; } :root[data-out=true] #grip { display: none; }
+
+/* Two pages side by side. The numbers of the rim (4) and the seam (10) are also in pairs.ts */
+#halves, #zones { grid-area: 4 / 2; position: relative; min-height: 0; pointer-events: none; } :root[data-side=off]:not([data-popup=true]) #halves { margin-left: 1px; } #halves { --w: round(calc((100% - 18px) * var(--share)), 1px); }
+.half { position: absolute; inset: 4px auto 4px 4px; width: var(--w); border-radius: 7px; box-shadow: 0 0 0 1px var(--line); } .half.right { left: calc(var(--w) + 14px); right: 4px; width: auto; } .half.on { box-shadow: 0 0 0 2px var(--leaf); }
+.waits { pointer-events: auto; width: 100%; height: 100%; border-radius: 7px; background: var(--raised) !important; display: flex; align-items: center; justify-content: center; gap: 9px; font-size: 17px; font-weight: 650; color: var(--soft); }
+#seam { position: absolute; inset: 4px auto 4px calc(var(--w) + 4px); width: 10px; cursor: col-resize; pointer-events: auto; touch-action: none; } #seam::after { content: ''; position: absolute; inset: calc(50% - 17px) 3.5px auto; height: 34px; border-radius: 2px; background: var(--slate); } #seam:is(:hover, .held, :focus-visible)::after { background: var(--leaf); inset-block-start: calc(50% - 30px); height: 60px; }
+:root[data-split] #ground { margin: 4px; border-radius: 7px; --w: round(calc((100vw - var(--side) - var(--beside, 0px) - 18px) * var(--share)), 1px); width: var(--w); } :root[data-split=right] #ground { margin-left: calc(var(--w) + 14px); width: auto; }
+#zones { z-index: 4; pointer-events: auto; } #zones::before { content: ''; position: absolute; inset: 8px; border-radius: 10px; background: color-mix(in srgb, var(--leaf), transparent 62%); box-shadow: inset 0 0 0 2px var(--leaf); opacity: 0; } #zones:is(.left, .right)::before { opacity: 1; } #zones.left::before { right: calc(50% + 4px); } #zones.right::before { left: calc(50% + 4px); }
+
+/* A page only looked at. The same numbers are in Win.layout */
+#over.over-peek { background: rgb(10 22 18 / .42); } .peek { position: absolute; inset: 72px 6% 5% calc(var(--side) + 6%); background: var(--raised); border-radius: 11px; box-shadow: 0 0 0 1px var(--line), 0 14px 44px rgb(8 20 16 / .4); }
+.peek header { height: 44px; display: flex; align-items: center; gap: 9px; padding: 0 7px 0 15px; } .peek header .where { flex: 1; } .peek > p { padding: 14px 15px; } .peek.loading header b { animation: breathe .8s ease-in-out infinite alternate; }
+/* The address needs the room more; the seam has the same menu. */ @media (max-width: 760px) { .halved { display: none; } }

@@ -4,6 +4,11 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:">
 <title>Kudzu</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="face.css">
+<link rel="stylesheet" href="tabs.css">
+<link rel="stylesheet" href="vault.css">
+<link rel="stylesheet" href="ext.css">
+<link rel="stylesheet" href="page.css">
 <aside id="side">
   <header><button id="new" title="New tab (Ctrl+T)">New tab</button><button id="find-tab" class="text" title="Find an open tab (Ctrl+Shift+A)">Find</button><button id="hide" class="text" title="Hide the tabs (Ctrl+Shift+S)">Hide</button></header>
   <nav id="tabs" aria-label="Tabs"></nav><footer id="foot"></footer><div id="grip" title="Drag to resize"></div>
@@ -12,6 +17,9 @@
 <div id="marks" role="toolbar" aria-label="Bookmarks" hidden></div>
 <div id="notice" hidden></div>
 <main id="ground"></main>
+<div id="halves" hidden><div class="half left"></div><div id="seam" role="separator" aria-orientation="vertical" aria-label="Between the two pages" tabindex="0"></div><div class="half right"></div></div>
+<div id="zones" hidden></div>
+<div id="edge"></div>
 <div id="over" hidden></div>
 <script type="module" src="ui.js"></script>
 </html>

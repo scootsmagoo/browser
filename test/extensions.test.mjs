@@ -8,7 +8,7 @@ import { crc32, deflateRawSync } from 'node:zlib';
 import { extension, folder, start, wait } from './extensions.harness.mjs';
 import { web } from './harness.mjs';
 import { idOfKey, openCrx, unzip } from '../src/main/crx.ts';
-import { asked, inPattern, keysOf, pressed } from '../src/shared/crx.ts';
+import { asked, inPattern, wantsMore, keysOf, pressed } from '../src/shared/crx.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const WORKER = `
@@ -54,6 +54,19 @@ test('patterns, shortcuts and permissions in words', () => {
   assert.ok(pressed('Alt+Shift+K', { alt: true, shift: true, control: false, meta: false, key: 'K', code: 'KeyK' }));
   assert.match(asked({ manifest_version: 3, permissions: ['activeTab', 'cookies'] }).join(), /every site.*cookies/s);
   assert.deepEqual(asked({ manifest_version: 3, permissions: ['storage'], host_permissions: ['https://*.x.com/*'] }), ['Read and change your data on x.com']);
+});
+test('a new version that reaches further says so, also where the words for it would be the same', () => {
+  const m = (o = {}) => ({ manifest_version: 3, name: 'x', version: '1', ...o }), on = (...h) => ({ host_permissions: h.map(x => `https://${x}/*`) }), five = ['a.test', 'b.test', 'c.test', 'd.test', 'e.test'];
+  assert.deepEqual(wantsMore(m(on(...five, 'weather.test')), m(on(...five, 'mybank.test'))), ['Read and change your data on mybank.test']);
+  for (const [was, now] of [['https://a.test/weather/*', '*://*.a.test/*'], ['https://a.test:8443/*', 'https://a.test/*'], ['*://*/*', '<all_urls>'], ['https://a.test/*', 'file:///*']]) assert.equal(wantsMore(m({ host_permissions: [was] }), m({ host_permissions: [now] })).length, 1, now);
+  for (const p of ['webRequest', 'downloads.open', 'declarativeNetRequestWithHostAccess', 'identity', 'somethingNew', 'cookies']) assert.equal(wantsMore(m(), m({ permissions: [p] })).length, 1, p);
+  const wide = m({ permissions: ['tabs'], host_permissions: ['http://*.a.test/*', 'https://*.a.test/*'] });
+  assert.deepEqual(wantsMore(wide, m({ permissions: ['storage', 'alarms'], host_permissions: ['*://a.test/x/*'], content_scripts: [{ matches: ['https://b.a.test/*'] }] })), []);
+  assert.deepEqual(wantsMore(m(), m({ permissions: ['cookies'], host_permissions: ['https://b.test/*'] }), { permissions: ['cookies'], origins: ['https://b.test/*'] }), [], 'it was given these already');
+});
+test('* and ? in patterns, in no more time for a nasty one', () => {
+  for (const [p, t, is] of [['a*b', 'axxb', 1], ['a*b', 'axxbc', 0], ['*', '', 1], ['a?c', 'abc', 1], ['a?c', 'ac', 0], ['*a*b*', 'xxaxxbxx', 1], ['a**', 'a', 1], ['*.b', 'a.b.b', 1], ['', 'a', 0], ['a.c', 'abc', 0], ['a\nb*', 'a\nb\nc', 1]]) assert.equal(inPattern.glob(p, t), !!is, `${p} on ${t}`);
+  const t = performance.now(); assert.equal(inPattern.glob('*a*a*a*a*a*b', 'a'.repeat(80_000)), false); assert.ok(performance.now() - t < 1000);
 });
 
 const blob = (n, ...parts) => { const body = Buffer.concat(parts), len = [], tag = []; for (let v = body.length; ; v >>>= 7) { if (v < 128) { len.push(v); break; } len.push(v & 127 | 128); } for (let v = n * 8 + 2; ; v >>>= 7) { if (v < 128) { tag.push(v); break; } tag.push(v & 127 | 128); } return Buffer.concat([Buffer.from(tag), Buffer.from(len), body]); };

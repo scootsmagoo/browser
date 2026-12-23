@@ -1,4 +1,4 @@
-import { app, BaseWindow, Menu, MenuItem, nativeImage, net, Notification, webContents, WebContentsView, webFrameMain, ipcMain,
+import { BaseWindow, Menu, MenuItem, nativeImage, net, Notification, webContents, WebContentsView, webFrameMain, ipcMain,
   type ContextMenuParams, type Cookie, type Extension, type Input, type IpcMainEvent, type IpcMainInvokeEvent, type IpcMainServiceWorkerEvent, type IpcMainServiceWorkerInvokeEvent,
   type Session, type WebContents, type WebFrameMain } from 'electron';
 import { randomUUID } from 'node:crypto';
@@ -6,25 +6,33 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { extname, join, sep } from 'node:path';
 import { openCrx, unzip } from './crx.ts';
-import { asked, hostsOf, inPattern, inPatterns, keysOf, pressed, type Manifest } from '../shared/crx.ts';
+import { findHost, hostFolders, talk } from './native.ts';
+import { asked, hostsOf, inPattern, inPatterns, keysOf, pressed, wantsMore, type Manifest } from '../shared/crx.ts';
 import type { Injection } from '../preload/userscripts.ts';
 
 /** One open tab, as the host has it. */
-export interface HostTab { contents: WebContents; window: BaseWindow; active: boolean; pinned?: boolean; opener?: WebContents }
+export interface HostTab { contents: WebContents; window: BaseWindow; active: boolean; pinned?: boolean; group?: number; opener?: WebContents }
 export interface ExtensionHost {
   /** Every loaded tab of the session, in the order of the strip. Tabs that sleep have no contents, so extensions do not see them. */
   tabs(): HostTab[];
   /** The window something is shown in: a tab, or an extension's popup. */
   windowOf(contents: WebContents): BaseWindow | null;
+  /** Every window, also one whose only page is not loaded yet. */
+  windows?(): BaseWindow[];
   openTab(o: { url?: string; active?: boolean; window?: BaseWindow; index?: number; pinned?: boolean; opener?: WebContents }): Promise<WebContents>;
   selectTab(contents: WebContents): void;
   closeTab(contents: WebContents): void;
+  /** Close the tabs that show pages of an extension that is going. */
+  dropTab?(contents: WebContents): void;
   moveTab?(contents: WebContents, to: { window?: BaseWindow; index: number }): void;
   pinTab?(contents: WebContents, on: boolean): void;
   openWindow(o: { url?: string; focused?: boolean; popup?: boolean; width?: number; height?: number }): Promise<BaseWindow>;
   closeWindow(window: BaseWindow): void;
   /** Show an extension's popup over the window. `popupView` makes the view. */
   showPopup(o: { id: string; url: string; window: BaseWindow }): void;
+  /** Show an extension's side panel beside the pages of the window, or put it away. */
+  showPanel?(o: { id: string; title: string; url: string; window: BaseWindow }): void;
+  hidePanel?(id: string, window?: BaseWindow): void;
   confirm(o: { message: string; detail: string; ok: string }): Promise<boolean>;
   changed(): void;
   /** Where the user's search engine answers this. */
@@ -33,13 +41,24 @@ export interface ExtensionHost {
 export interface ExtensionInfo {
   id: string; name: string; version: string; description: string; enabled: boolean; pinned: boolean; store: boolean; error: string | null;
   icon: string; title: string; badge: { text: string; colour: string; ink: string } | null; hasPopup: boolean; active: boolean; hasAction: boolean;
-  optionsUrl: string | null; permissions: string[]; shortcuts: { name: string; description: string; keys: string }[];
+  optionsUrl: string | null; permissions: string[]; shortcuts: { name: string; description: string; keys: string }[]; wants?: string[];
+}
+/** What the page about one extension shows. */
+export interface ExtensionDetail {
+  id: string; path: string; hosts: string[]; sites: string[] | null; errors: { at: number; text: string }[]; programs: string[]; holds: string[]; newTab: boolean | null;
 }
 
-type Any = any; // eslint-disable-line -- chrome.* arguments come from extensions and are checked where they are used
+export type Any = any; // eslint-disable-line -- chrome.* arguments come from extensions and are checked where they are used
 type Icon = { path?: string | Record<string, string>; images?: { width: number; height: number; data: Uint8Array }[] };
 interface Face { title?: string; popup?: string; text?: string; colour?: string; ink?: string; icon?: Icon; enabled?: boolean }
 interface MenuEntry { id: string | number; title?: string; type?: string; contexts?: string[]; parentId?: string | number; checked?: boolean; enabled?: boolean; visible?: boolean; documentUrlPatterns?: string[]; targetUrlPatterns?: string[] }
+/** As Chrome has it, whatever was sent: Electron's own menu refuses the whole menu for one odd entry. */
+function menuEntry(m: Any): MenuEntry {
+  if (m.type !== undefined && !['normal', 'checkbox', 'radio', 'separator'].includes(m.type)) throw new Error(`Invalid value for "type": ${String(m.type)}`);
+  if (m.title !== undefined && typeof m.title !== 'string') throw new Error('Invalid value for "title"');
+  const texts = (v: Any) => v == null ? undefined : list<Any>(v).map(String);
+  return { ...m, contexts: texts(m.contexts), documentUrlPatterns: texts(m.documentUrlPatterns), targetUrlPatterns: texts(m.targetUrlPatterns) };
+}
 interface UserScript { id: string; js?: { code?: string; file?: string }[]; matches?: string[]; excludeMatches?: string[]; includeGlobs?: string[]; excludeGlobs?: string[]; allFrames?: boolean; runAt?: string; world?: string; worldId?: string }
 /** What is kept about an extension between runs. */
 interface Kept {
@@ -47,12 +66,24 @@ interface Kept {
   permissions: string[]; origins: string[];     // granted later, on request
   events: string[]; menus: MenuEntry[];          // a worker says these once, when it is installed, and expects them to last
   ruled?: string;                                // the version whose own sets of filter rules were switched on
+  counts?: boolean;                              // its button counts what its rules stop
+  holds?: Record<string, unknown>;               // the browser's settings it has set
+  wants?: string[];                              // what a new version wants more than the old: it waits, turned off, for your yes
+  sites?: string[];                              // the only sites it may touch, when you said so
+  keys?: Record<string, string>;                 // shortcuts you gave its commands
+  panelOnClick?: boolean;                        // its button opens its side panel
+  newTab?: boolean;                              // its new tab page is used
+  programs?: Record<string, string>;             // programs on this computer it may talk to: their names, and where they were when you said yes
 }
-interface Live extends Kept {
+export interface Live extends Kept {
   manifest: Manifest; error: string | null; face: Face; tabs: Map<number, Face>; boot: Map<string, unknown[]>; gestureAt: number;
   scripts: Map<string, UserScript>; worlds: Map<string, { csp?: string; messaging?: boolean }>;
 }
-interface Call { ext: Live; contents: WebContents | null; window: BaseWindow | undefined }
+/** A frame or worker, as much of it as is needed to answer it. */
+type Context = Pick<WebFrameMain, 'send' | 'isDestroyed'>;
+/** A line between an extension and something else: a program, or a user script in a page. */
+interface Line { ext: string; to: Context[]; frame?: WebFrameMain; early?: unknown[]; post(message: unknown): void; close(): void }
+export interface Call { from: Context; ext: Live; contents: WebContents | null; window: BaseWindow | undefined }
 
 const STORE = 'https://chromewebstore.google.com', UPDATE = 'https://clients2.google.com/service/update2/crx';
 const SCHEME = 'chrome-extension:', FILTERS = ['declarativeNetRequest', 'declarativeNetRequestWithHostAccess'];
@@ -61,16 +92,18 @@ const colour = (c: Any, or: string) => Array.isArray(c) ? `rgba(${c[0]}, ${c[1]}
 const list = <T>(v: T | T[] | undefined | null): T[] => v == null ? [] : Array.isArray(v) ? v : [v];
 const newer = (a: string, b: string) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 4; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0); return false; };
 const frameId = (f: WebFrameMain) => f.parent ? f.frameTreeNodeId : 0;
+/** Descriptions in the address bar are written in a little XML. Its words are all that is shown. */
+const plainOf = (xml: unknown) => String(xml ?? '').slice(0, 2000).replace(/<[^>]*>/g, '').replace(/&(lt|gt|quot|apos|amp);/g, (_, n) => ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' })[n as 'lt']);
 const isExtensionUrl = (url: string) => url.startsWith(SCHEME + '//');
 const json = async (path: string) => JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, ''));
 
 /** A view for an extension's popup: it sizes itself to its page, as in Chrome, and says when it is done. */
-export function popupView(o: { session: Session; url: string; host: ExtensionHost; onSize(size: { width: number; height: number }): void; onClose(): void }) {
+export function popupView(o: { session: Session; url: string; host: ExtensionHost; onSize?(size: { width: number; height: number }): void; onClose(): void }) {
   const view = new WebContentsView({ webPreferences: { session: o.session, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: true } }); // still sandboxed: it only lets preloads into frames
   const wc = view.webContents;
   // Electron's own preferred-size-changed never comes for these pages, so the preload measures.
-  wc.on('dom-ready', () => wc.send('crx-measure'));
-  wc.ipc.on('crx-size', (_e, width, height) => { if (Number.isFinite(width) && Number.isFinite(height)) o.onSize({ width: Math.min(800, Math.max(25, Math.ceil(width))), height: Math.min(600, Math.max(25, Math.ceil(height))) }); });
+  if (o.onSize) wc.on('did-navigate', () => wc.send('crx-measure'));
+  wc.ipc.on('crx-size', (_e, width, height) => { if (Number.isFinite(width) && Number.isFinite(height)) o.onSize?.({ width: Math.min(800, Math.max(25, Math.ceil(width))), height: Math.min(600, Math.max(25, Math.ceil(height))) }); });
   wc.once('destroyed', () => o.onClose());
   wc.on('will-navigate', e => { if (new URL(e.url).origin !== new URL(o.url).origin) { e.preventDefault(); if (/^https?:/.test(e.url)) void o.host.openTab({ url: e.url, active: true }); } });
   wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url) || isExtensionUrl(url)) void o.host.openTab({ url, active: true }); return { action: 'deny' }; });
@@ -85,13 +118,12 @@ export class Extensions {
   #going = new Map<number, string>();                       // where frames are on their way to, by frame tree node
   #scripted = new Map<WebFrameMain, Set<string>>();        // page frames, and the extensions whose user scripts may speak from them
   #waiting = new Map<string, { asked: number; done(v: unknown): void; fail(e: Error): void }>();
-  #tabs = new Map<number, { window: number; index: number; url: string; title: string; icon: string; loading: boolean; audible: boolean; muted: boolean; pinned: boolean }>();
+  #tabs = new Map<number, { window: number; index: number; url: string; title: string; icon: string; loading: boolean; audible: boolean; muted: boolean; pinned: boolean; group: number }>();
   #windows = new Map<number, BaseWindow>();
   #focused: BaseWindow | null = null;
   #installing = new Map<string, Promise<ExtensionInfo | null>>();
   #stores = new Set<WebContents>();
   #notices = new Map<string, Notification>();
-  #downloads: { id: number; url: string; filename: string; state: string; cancel(): void }[] = [];
   #workers = new WeakSet<object>();
   #saving: NodeJS.Timeout | null = null;
   #scriptPreload: string | null = null; #preloads: string;
@@ -109,7 +141,9 @@ export class Extensions {
       e.returnValue = out;
     });
     ipcMain.handle('crx-script-message', (e, id, message) => this.#fromScript(e, id, message));
+    ipcMain.on('crx-script-port', (e, id, line, what, value) => { if (e.senderFrame) void this.#scriptLine(e, String(id), String(line), what, value); });
     this.session.serviceWorkers.on('running-status-changed', ({ versionId, runningStatus }) => {
+      if (runningStatus === 'stopped') this.#sweepLines(this.session.serviceWorkers.getWorkerFromVersionID(versionId));
       if (runningStatus !== 'starting') return;
       const worker = this.session.serviceWorkers.getWorkerFromVersionID(versionId);
       if (!worker?.scope.startsWith(SCHEME) || this.#workers.has(worker)) return;
@@ -118,17 +152,10 @@ export class Extensions {
       worker.ipc.on('crx-listen', (e, name, on) => this.#listen(e, name, on));
       worker.ipc.on('crx-reply', (_e, id, value, none) => this.#reply(id, value, none));
     });
+    this.session.serviceWorkers.on('console-message', (_e, m) => { if (m.level === 3) this.#wrong(m.sourceUrl, m.message); });
     this.session.cookies.on('changed', (_e, cookie, cause, removed) => {
       const host = cookie.domain?.replace(/^\./, '') ?? '', url = `http${cookie.secure ? 's' : ''}://${host}${cookie.path ?? '/'}`;
       this.#tell('cookies.onChanged', x => this.#may(x, 'cookies') && this.#reach(x, url) ? [{ cause: cause === 'expired-overwrite' ? 'expired_overwrite' : cause === 'inserted' ? 'explicit' : cause, removed, cookie: this.#cookie(cookie) }] : null);
-    });
-    this.session.on('will-download', (_e, item) => {
-      const mine = this.#downloads.find(d => d.state === 'waiting' && item.getURLChain().includes(d.url));
-      if (!mine) return;
-      const to = (state: string) => { const was = mine.state; mine.state = state; mine.filename = item.getSavePath(); this.#tell('downloads.onChanged', x => this.#may(x, 'downloads') ? [{ id: mine.id, state: { previous: was, current: state } }] : null); };
-      if (mine.filename) item.setSaveDialogOptions({ defaultPath: join(app.getPath('downloads'), mine.filename) });
-      mine.cancel = () => item.cancel(); mine.state = 'in_progress';
-      item.once('done', (_e2, state) => to(state === 'completed' ? 'complete' : 'interrupted'));
     });
   }
 
@@ -158,7 +185,7 @@ export class Extensions {
   async flush() {
     if (this.#saving) clearTimeout(this.#saving);
     this.#saving = null;
-    const rows: Kept[] = [...this.#all.values()].map(({ id, version, path, store, enabled, pinned, name, description, permissions, origins, events, menus, ruled }) => ({ id, version, path, store, enabled, pinned, name, description, permissions, origins, events, menus, ruled }));
+    const rows: Kept[] = [...this.#all.values()].map(({ id, version, path, store, enabled, pinned, name, description, permissions, origins, events, menus, ruled, counts, holds, wants, sites, keys, newTab, panelOnClick, programs }) => ({ id, version, path, store, enabled, pinned, name, description, permissions, origins, events, menus, ruled, counts, holds, wants, sites, keys, newTab, panelOnClick, programs }));
     await this.#write(join(this.dir, 'extensions.json'), rows);
   }
   async #write(path: string, value: unknown) { const part = `${path}.${randomUUID()}`; await writeFile(part, JSON.stringify(value)); await rename(part, path); }
@@ -199,11 +226,13 @@ export class Extensions {
     for (const [f, l] of this.#frames) if (l.id === x.id) this.#frames.delete(f);
     for (const [key, n] of this.#notices) if (key.startsWith(x.id)) n.close();
     x.tabs.clear(); x.face = {};
+    for (const [id, l] of this.#lines) if (l.ext === x.id) { this.#lines.delete(id); l.close(); }
     this.#watchScripts();
   }
   /** Its own pages close with it, as in Chrome. */
   #shut(x: Live) {
-    for (const wc of webContents.getAllWebContents()) if (wc.session === this.session && wc.getURL().startsWith(`${SCHEME}//${x.id}/`)) { if (this.#hostTab(wc.id)) this.host.closeTab(wc); else wc.close(); }
+    this.host.hidePanel?.(x.id);
+    for (const wc of webContents.getAllWebContents()) if (wc.session === this.session && wc.getURL().startsWith(`${SCHEME}//${x.id}/`)) { if (this.#hostTab(wc.id)) (this.host.dropTab ?? this.host.closeTab)(wc); else wc.close(); }
   }
   /** Load it again, for a new manifest or new files, and bring back the pages of its own that were open. */
   async #restart(x: Live, first?: [string, unknown[]]) {
@@ -227,7 +256,7 @@ export class Extensions {
     try {
       const agreed = await this.host.confirm({ message: `Add ${got.name}?`, detail: this.#plea(asked(got.manifest)), ok: 'Add extension' });
       if (!agreed) return null;
-      const x = this.#live({ id, version: got.manifest.version, path: join(this.dir, id, got.manifest.version), store: true, enabled: true, pinned: false, name: got.name, description: '', permissions: [], origins: [], events: [], menus: [] }, got.manifest);
+      const x = this.#live({ id, version: got.manifest.version, path: join(this.dir, id, got.manifest.version), store: true, enabled: true, pinned: false, name: got.name, description: '', permissions: [], origins: [], events: [], menus: [], newTab: true }, got.manifest);
       await this.#place(x, got.at);
       this.#all.set(id, x);
       await this.#start(x, ['runtime.onInstalled', [{ reason: 'install' }]]);
@@ -271,15 +300,15 @@ export class Extensions {
   async #grant(x: Live) {
     const own: Manifest = await json(join(this.dir, x.id, `${x.version}.json`));
     const permissions = [...new Set([...own.permissions ?? [], ...x.permissions])];
-    const wide = permissions.includes('activeTab') ? ['<all_urls>'] : [];
-    const scripts = own.content_scripts?.map(c => c.js?.length ? { ...c, js: [SHIM, ...c.js] } : c);
+    const wide = permissions.includes('activeTab') ? ['<all_urls>'] : [], held = (hosts: string[]) => x.sites ? inPattern.within(hosts, x.sites) : hosts;
+    const scripts = own.content_scripts?.map(c => c.js?.length ? { ...c, js: [SHIM, ...c.js] } : c).map(c => ({ ...c, matches: held(c.matches ?? []) })).filter(c => c.matches.length);
     if (scripts?.length) await writeFile(join(x.path, SHIM), 'chrome.extension ??= { inIncognitoContext: false, getURL: path => chrome.runtime.getURL(path) };\n');
-    await this.#write(join(x.path, 'manifest.json'), { ...own, ...(scripts ? { content_scripts: scripts } : {}), permissions, host_permissions: [...new Set([...own.host_permissions ?? [], ...x.origins, ...wide])] });
+    await this.#write(join(x.path, 'manifest.json'), { ...own, ...(scripts ? { content_scripts: scripts } : {}), permissions, host_permissions: held([...new Set([...own.host_permissions ?? [], ...x.origins, ...wide])]) });
   }
   async loadUnpacked(path: string) {
     const manifest: Manifest = await json(join(path, 'manifest.json'));
     if (!await this.host.confirm({ message: `Load ${await this.#words(path, manifest, manifest.name)} from this folder?`, detail: `${path}\n\n${this.#plea(asked(manifest))}`, ok: 'Load extension' })) return null;
-    const x = this.#live({ id: '', version: manifest.version, path, store: false, enabled: true, pinned: false, name: manifest.name, description: '', permissions: [], origins: [], events: [], menus: [] }, manifest);
+    const x = this.#live({ id: '', version: manifest.version, path, store: false, enabled: true, pinned: false, name: manifest.name, description: '', permissions: [], origins: [], events: [], menus: [], newTab: true }, manifest);
     // The id comes from the key or the folder, and only Electron knows it, so the worker may ask for something before it is known here.
     const early = (_e: unknown, e: Extension) => { if (e.path === path) { x.id = e.id; const old = this.#all.get(e.id); if (old) Object.assign(x, { pinned: old.pinned }); this.#all.set(e.id, x); } };
     this.session.extensions.once('extension-loaded', early);
@@ -291,6 +320,7 @@ export class Extensions {
   async setEnabled(id: string, on: boolean) {
     const x = this.#must(id);
     if (x.enabled === on && !x.error) return;
+    if (on && x.wants) { if (!await this.host.confirm({ message: `The new version of ${x.name} wants more`, detail: this.#plea(x.wants), ok: 'Turn on' })) return this.host.changed(); delete x.wants; }
     x.enabled = on;
     if (on) await this.#start(x); else { this.#shut(x); this.#stop(x); }
     this.save(); this.host.changed();
@@ -309,8 +339,10 @@ export class Extensions {
     for (const s of this.#stores) if (!s.isDestroyed()) s.send('crx-event', 'uninstalled', [id]);
     this.host.changed();
   }
-  /** Look for newer versions in the store and move to them. One that wants more than it had asks first. */
-  async update() {
+  /** Look for newer versions in the store and move to them. The store is told their ids and versions, and Chromium's. One that wants more than it had asks first; when nobody is there to ask, it is turned off until you say yes. */
+  update(quiet = false) { return this.#updating ??= this.#update(quiet).finally(() => { this.#updating = null; }); }
+  #updating: Promise<string[]> | null = null;
+  async #update(quiet: boolean) {
     const mine = [...this.#all.values()].filter(x => x.store), done: string[] = [];
     if (!mine.length) return done;
     const url = `${UPDATE}?response=updatecheck&acceptformat=crx3&prodversion=${process.versions.chrome}` + mine.map(x => `&x=${encodeURIComponent(`id=${x.id}&v=${x.version}&uc`)}`).join('');
@@ -323,24 +355,83 @@ export class Extensions {
         const got = await this.#fetch(x.id, from);
         try {
           if (!newer(got.manifest.version, x.version)) continue;
-          const had = new Set(asked(await json(join(this.dir, x.id, `${x.version}.json`)))), more = asked(got.manifest).filter(l => !had.has(l));
-          if (more.length && !await this.host.confirm({ message: `The new version of ${x.name} wants more`, detail: this.#plea(more), ok: 'Update' })) continue;
+          const more = wantsMore(await json(join(this.dir, x.id, `${x.version}.json`)), got.manifest, x);
+          if (more.length && !quiet && !await this.host.confirm({ message: `The new version of ${x.name} wants more`, detail: this.#plea(more), ok: 'Update' })) continue;
           const was = { version: x.version, path: x.path };
           if (x.enabled) this.#stop(x);
           Object.assign(x, { version: got.manifest.version, path: join(this.dir, x.id, got.manifest.version), manifest: got.manifest, events: [], menus: [] });
           x.scripts.clear(); this.#saveScripts(x);
           await this.#place(x, got.at);
+          if (more.length && quiet) { x.wants = [...x.wants ?? [], ...more]; x.enabled = false; this.#shut(x); }
           if (x.enabled) await this.#restart(x, ['runtime.onInstalled', [{ reason: 'update', previousVersion: was.version }]]);
           await rm(was.path, { recursive: true, force: true }); await rm(join(this.dir, x.id, `${was.version}.json`), { force: true });
-          this.save(); done.push(x.id);
+          this.save(); this.host.changed(); done.push(x.name);
         } finally { await rm(got.at, { recursive: true, force: true }); }
       } catch (e) { console.error(`extensions: ${x.name} could not be updated:`, (e as Error).message); }
     }
     return done;
   }
+  // For the calls that are kept elsewhere, as they are about the browser more than about extensions -------------------------
+  /** More of chrome.*, each call behind the permission. */
+  add(permission: string | null, calls: Record<string, (c: Call, ...args: Any[]) => unknown>) { for (const [name, fn] of Object.entries(calls)) this.#api[name] = permission === null ? fn : (c, ...args) => { this.need(c.ext, permission); return fn(c, ...args); }; }
+  /** An extension listens to something it did not before. */
+  listened = () => {};
+  heard(event: string) { return this.#heard(event); }
+  /** An event, to those that have the permission. */
+  tell(event: string, permission: string, args: (x: Live) => unknown[] | null) { this.#tell(event, x => this.#may(x, permission) ? args(x) : null); }
+  need(x: Live, permission: string) { this.#need(x, permission); }
+  sees(x: Live, url: string) { return this.#sees(x, url); }
+  contents(c: Call, tab: number) { return this.#findTab(c, tab).contents; }
+  confirm(o: { message: string; detail: string; ok: string }) { return this.host.confirm(o); }
+  running() { return [...this.#all.values()].filter(x => x.enabled && !x.error); }
+
+  // For the page about one extension ------------------------------------------------------------------------------------
+  #errors = new Map<string, { at: number; text: string }[]>();
+  /** What went wrong in it since the start: its worker, its pages, and its scripts in other pages. */
+  #wrong(source: string, text: string) {
+    const id = isExtensionUrl(source) ? new URL(source).host : '', x = this.#all.get(id);
+    if (!x || !text) return;
+    const all = this.#errors.get(id) ?? [], line = `${text.slice(0, 600)}\n${new URL(source).pathname}`;
+    this.#errors.set(id, [...all.filter(e => e.text !== line), { at: Date.now(), text: line }].slice(-20));
+  }
+  detail(id: string): ExtensionDetail {
+    const x = this.#must(id);
+    return { id, path: x.path, hosts: [...new Set([...hostsOf(x.manifest), ...(x.manifest.content_scripts ?? []).flatMap(c => c.matches ?? [])])], sites: x.sites ?? null, errors: this.#errors.get(id) ?? [], programs: Object.keys(x.programs ?? {}), holds: Object.keys(x.holds ?? {}), newTab: x.manifest.chrome_url_overrides?.newtab ? !!x.newTab : null };
+  }
+  /** Let it touch these sites only, or (null) all it asks for. */
+  async setSites(id: string, sites: string[] | null) {
+    const x = this.#must(id);
+    if (!x.store) throw new Error('One loaded from a folder has what its manifest says');
+    if (sites?.some(s => !/^[a-z0-9.-]+$/.test(s))) throw new Error('That is not the name of a site');
+    if (sites) x.sites = sites; else delete x.sites;
+    await this.#grant(x); this.save();
+    if (x.enabled) await this.#restart(x);
+    this.host.changed();
+  }
+  /** Read it from its folder again. */
+  async reload(id: string) {
+    const x = this.#must(id);
+    if (x.wants) return this.setEnabled(id, true); // which asks
+    this.#errors.delete(id); this.#pictures.clear();
+    const manifest: Manifest = await json(join(x.path, 'manifest.json'));
+    if (!x.store) x.version = manifest.version;
+    x.enabled = true; x.events = []; x.menus = [];
+    await this.#restart(x, ['runtime.onInstalled', [{ reason: 'update', previousVersion: x.version }]]);
+    this.save();
+    if (x.error) throw new Error(x.error);
+  }
+  setNewTab(id: string, on: boolean) { this.#must(id).newTab = on; this.save(); this.host.changed(); }
+  /** The page an extension puts in place of a new tab: that of the last one added. */
+  newTab() { const x = this.running().filter(x => x.newTab && x.manifest.chrome_url_overrides?.newtab).at(-1); return x ? new URL(x.manifest.chrome_url_overrides!.newtab!, `${SCHEME}//${x.id}/`).href : null; }
+
   #must(id: string) { const x = this.#all.get(id); if (!x) throw new Error('No such extension'); return x; }
-  /** The enabled extensions that may filter requests by rules. Electron silences them all while the session has a webRequest listener of its own. */
-  get filtering() { return [...this.#all.values()].filter(x => x.enabled && !x.error && this.#may(x, ...FILTERS)).map(({ id, name }) => ({ id, name })); }
+  /** Whether any may look at requests, or filter them by rules. Electron silences them all while the session has a webRequest listener of its own. */
+  get watching() { return [...this.#all.values()].some(x => x.enabled && !x.error && this.#may(x, ...FILTERS, 'webRequest', 'webRequestBlocking')); }
+  /** The extensions that came with lists of rules, and so are blockers. Script managers may make a rule or two for their own needs. */
+  get filtering() { return [...this.#all.values()].filter(x => x.enabled && !x.error && this.#may(x, ...FILTERS) && x.manifest.declarative_net_request?.rule_resources?.length).map(({ id, name }) => ({ id, name })); }
+  /** Requests of a tab that extensions stopped. Which one did it is known only while there is one. */
+  #stops = new Map<number, number>();
+  stopped(tab: number, count: number) { if (count) this.#stops.set(tab, (this.#stops.get(tab) ?? 0) + count); else if (!this.#stops.delete(tab)) return; if ([...this.#all.values()].some(x => x.counts)) this.host.changed(); }
 
   // For the toolbar and the extensions page -----------------------------------------------------------------------------
   list(tab?: WebContents | null): ExtensionInfo[] { return [...this.#all.values()].map(x => this.#info(x, tab)); }
@@ -348,17 +439,21 @@ export class Extensions {
   #action = (x: Live): Any => x.manifest.action ?? x.manifest.browser_action ?? x.manifest.page_action;
   #face(x: Live, tab?: number): Required<Omit<Face, 'icon'>> & { icon?: Icon } {
     const a = this.#action(x) ?? {}, mine = tab === undefined ? undefined : x.tabs.get(tab);
-    return { title: a.default_title || x.name, popup: a.default_popup ?? '', text: '', colour: '#5f6368', ink: '#ffffff', enabled: true, ...x.face, ...mine };
+    const stops = x.counts && tab !== undefined && mine?.text === undefined && this.filtering.length === 1 ? this.#stops.get(tab) : 0;
+    const f = { title: String(a.default_title || x.name), popup: a.default_popup ?? '', text: '', colour: '#5f6368', ink: '#ffffff', enabled: true, ...x.face, ...mine };
+    return { ...f, popup: this.#ownPage(x, f.popup) ? f.popup : '', ...(stops ? { text: stops > 999 ? '999+' : String(stops) } : {}) };
   }
+  /** A page of the extension itself: what stands in the browser's own frame has no address to tell it by. */
+  #ownPage(x: Live, path?: string) { const root = `${SCHEME}//${x.id}/`, url = path && URL.canParse(path, root) ? new URL(path, root).href : ''; return url.startsWith(root) ? url : null; }
   #info(x: Live, tab?: WebContents | null): ExtensionInfo {
     const f = this.#face(x, tab?.isDestroyed() ? undefined : tab?.id), page = x.manifest.options_ui?.page ?? x.manifest.options_page;
     return { id: x.id, name: x.name, version: x.version, description: x.description, enabled: x.enabled, pinned: x.pinned, store: x.store, error: x.error,
       icon: this.#icon(x, f.icon), title: f.title, badge: f.text ? { text: f.text, colour: f.colour, ink: f.ink } : null, hasPopup: !!f.popup, active: f.enabled, hasAction: !!this.#action(x),
-      optionsUrl: page && x.enabled ? new URL(page, `${SCHEME}//${x.id}/`).href : null, permissions: asked(x.manifest), shortcuts: this.#commands(x) };
+      wants: x.wants, optionsUrl: page && x.enabled ? new URL(page, `${SCHEME}//${x.id}/`).href : null, permissions: asked(x.manifest), shortcuts: this.#commands(x) };
   }
   #pictures = new Map<string, string>();
   #file(x: Live, path: string) {
-    const at = join(x.path, decodeURIComponent(path.replace(/[?#].*/, '')));
+    let at: string; try { at = join(x.path, decodeURIComponent(String(path).replace(/[?#].*/, ''))); } catch { return null; }
     return at.startsWith(x.path + sep) && existsSync(at) && statSync(at).isFile() ? at : null;
   }
   #icon(x: Live, icon?: Icon, size = 32): string {
@@ -385,17 +480,26 @@ export class Extensions {
     const f = this.#face(x, tab.id);
     if (!f.enabled) return;
     x.gestureAt = Date.now();
-    if (f.popup) this.host.showPopup({ id, url: new URL(f.popup, `${SCHEME}//${id}/`).href, window: t.window });
+    if (x.panelOnClick && !f.popup && this.panelFor(id, tab.id)) this.openPanel(id, t);
+    else if (f.popup) this.host.showPopup({ id, url: new URL(f.popup, `${SCHEME}//${id}/`).href, window: t.window });
     else this.#send(x, 'action.onClicked', [this.#tab(t, x)]);
   }
   #commands(x: Live) {
+    const wanted = (x: Live, name: string, c: Any) => x.keys?.[name] ?? keysOf(typeof c.suggested_key === 'string' ? c.suggested_key : c.suggested_key?.[{ darwin: 'mac', win32: 'windows' }[process.platform as string] ?? 'linux'] ?? c.suggested_key?.default);
     return Object.entries<Any>(x.manifest.commands ?? {}).map(([name, c]) => {
-      const keys = keysOf(typeof c.suggested_key === 'string' ? c.suggested_key : c.suggested_key?.[{ darwin: 'mac', win32: 'windows' }[process.platform as string] ?? 'linux'] ?? c.suggested_key?.default);
-      const taken = keys && [...this.#all.values()].some(o => o !== x && o.enabled && this.#before(o, x) && Object.values<Any>(o.manifest.commands ?? {}).some(d => keysOf(typeof d.suggested_key === 'string' ? d.suggested_key : d.suggested_key?.default) === keys));
+      const keys = wanted(x, name, c), chosen = (o: Live, n: string) => o.keys?.[n] !== undefined; // what you chose goes before what one suggests, and then the one that was here first
+      const taken = keys && [...this.#all.values()].some(o => o !== x && o.enabled && Object.entries<Any>(o.manifest.commands ?? {}).some(([n, d]) => wanted(o, n, d) === keys && (chosen(o, n) !== chosen(x, name) ? chosen(o, n) : this.#before(o, x))));
       return { name, description: c.description ?? (name.startsWith('_execute') ? 'Open it' : name), keys: taken ? '' : keys };
     });
   }
   #before(a: Live, b: Live) { const ids = [...this.#all.keys()]; return ids.indexOf(a.id) < ids.indexOf(b.id); }
+  /** Give a command other keys; none at all with ''. */
+  setKeys(id: string, name: string, text: string) {
+    const x = this.#must(id), keys = keysOf(text);
+    if (!Object.hasOwn(x.manifest.commands ?? {}, name)) throw new Error('No such command');
+    if (text && !keys) throw new Error('Use Ctrl, Alt or a function key with it');
+    x.keys = { ...x.keys, [name]: keys }; this.save(); this.host.changed();
+  }
   /** A key was pressed that the browser itself has no use for. True when an extension has. */
   shortcut(input: Input, tab: WebContents) {
     if (input.type !== 'keyDown' || !(input.control || input.alt || input.meta || /^F\d/.test(input.key))) return false;
@@ -461,6 +565,7 @@ export class Extensions {
     wc.on('did-navigate', () => { for (const x of this.#all.values()) if (x.tabs.delete(id)) this.host.changed(); now.icon = ''; look({ status: 'loading' }); });
     wc.on('did-navigate-in-page', (_e, url, main, pid, rid) => { if (main) look(); const f = webFrameMain.fromId(pid, rid); if (f) this.#travel(url.split('#')[0] === now.url.split('#')[0] && url.includes('#') ? 'onReferenceFragmentUpdated' : 'onHistoryStateUpdated', wc, f, url, { transitionType: 'link', transitionQualifiers: [] }); });
     wc.on('did-stop-loading', () => look());
+    wc.on('console-message', d => { if (d.level === 'error') this.#wrong(d.sourceId, d.message); });
     wc.on('page-title-updated', () => look());
     wc.on('page-favicon-updated', (_e, icons) => { now.icon = icons[0] ?? ''; this.#compare(this.#hostTab(id), { favIconUrl: now.icon }); });
     wc.on('audio-state-changed', () => look());
@@ -472,7 +577,7 @@ export class Extensions {
     wc.on('did-frame-finish-load', (_e, _main, pid, rid) => { const f = webFrameMain.fromId(pid, rid); if (f) this.#travel('onCompleted', wc, f, f.url); });
     wc.on('did-fail-provisional-load', (_e, _code, text, url, _main, pid, rid) => { const f = webFrameMain.fromId(pid, rid); if (!f) return; this.#going.delete(f.frameTreeNodeId); this.#travel('onErrorOccurred', wc, f, url, { error: `net::${text}` }); });
     wc.once('destroyed', () => {
-      this.#tabs.delete(id);
+      this.#tabs.delete(id); this.#stops.delete(id); for (const p of this.#panels.values()) p.delete(id); this.#sweepLines();
       const win = this.#windows.get(now.window), closing = !win || win.isDestroyed();
       for (const x of this.#all.values()) x.tabs.delete(id);
       this.#tell('tabs.onRemoved', () => [id, { windowId: now.window, isWindowClosing: closing }]);
@@ -502,7 +607,7 @@ export class Extensions {
   }
   #hostTab(id: number) { return this.host.tabs().find(t => !t.contents.isDestroyed() && t.contents.id === id); }
   #place2 = (t: HostTab) => ({ window: t.window.id, index: this.host.tabs().filter(o => o.window === t.window).findIndex(o => o.contents === t.contents) });
-  #state(t: HostTab) { const c = t.contents; return { ...this.#place2(t), url: c.getURL(), title: c.getTitle(), icon: '', loading: c.isLoading(), audible: c.isCurrentlyAudible(), muted: c.isAudioMuted(), pinned: !!t.pinned }; }
+  #state(t: HostTab) { const c = t.contents; return { ...this.#place2(t), url: c.getURL(), title: c.getTitle(), icon: '', loading: c.isLoading(), audible: c.isCurrentlyAudible(), muted: c.isAudioMuted(), pinned: !!t.pinned, group: t.group ?? -1 }; }
   #compare(t: HostTab | undefined, extra: Any = {}) {
     const was = t && this.#tabs.get(t.contents.id);
     if (!was) return;
@@ -514,6 +619,7 @@ export class Extensions {
     if (was.audible !== now.audible) change.audible = now.audible;
     if (was.muted !== now.muted) change.mutedInfo = { muted: now.muted };
     if (was.pinned !== now.pinned) change.pinned = now.pinned;
+    if (was.group !== now.group) change.groupId = now.group;
     Object.assign(was, now, { icon: was.icon, index: was.index, window: was.window });
     if (!Object.keys(change).length) return;
     this.#tell('tabs.onUpdated', x => {
@@ -529,7 +635,7 @@ export class Extensions {
   #tab(t: HostTab, x: Live) {
     const c = t.contents, url = c.getURL(), { index } = this.#place2(t), [width = 0, height = 0] = t.window.isDestroyed() ? [] : t.window.getContentSize();
     return { id: c.id, index, windowId: t.window.id, active: t.active, highlighted: t.active, selected: t.active, pinned: !!t.pinned, incognito: false, audible: c.isCurrentlyAudible(), mutedInfo: { muted: c.isAudioMuted() },
-      status: c.isLoading() ? 'loading' : 'complete', discarded: false, frozen: false, autoDiscardable: true, groupId: -1, width, height, ...(t.opener && !t.opener.isDestroyed() ? { openerTabId: t.opener.id } : {}),
+      status: c.isLoading() ? 'loading' : 'complete', discarded: false, frozen: false, autoDiscardable: true, groupId: t.group ?? -1, width, height, ...(t.opener && !t.opener.isDestroyed() ? { openerTabId: t.opener.id } : {}),
       ...(this.#sees(x, url) ? { url, title: c.getTitle(), favIconUrl: this.#tabs.get(c.id)?.icon || undefined } : {}) };
   }
   #window(w: BaseWindow) {
@@ -547,10 +653,11 @@ export class Extensions {
     return { id: w.id, focused: w.isFocused(), incognito: false, alwaysOnTop: w.isAlwaysOnTop(), type: 'normal', state: w.isFullScreen() ? 'fullscreen' : w.isMaximized() ? 'maximized' : w.isMinimized() ? 'minimized' : 'normal',
       left: b.x, top: b.y, width: b.width, height: b.height, ...(tabs && x ? { tabs: this.host.tabs().filter(t => t.window === w).map(t => this.#tab(t, x)) } : {}) };
   }
-  #now() { return this.#focused && !this.#focused.isDestroyed() ? this.#focused : this.host.tabs().find(t => t.active)?.window ?? this.host.tabs()[0]?.window; }
+  #known() { for (const w of this.host.windows?.() ?? []) if (!w.isDestroyed()) this.#window(w); return this.#windows; }
+  #now() { this.#known(); return this.#focused && !this.#focused.isDestroyed() ? this.#focused : this.host.tabs().find(t => t.active)?.window ?? this.host.tabs()[0]?.window; }
   /** Electron's own events say "window 0", so that means the one in front as well. */
   #findWindow(c: Call, id?: number) {
-    const w = id === undefined || id === -2 || id === 0 ? c.window : this.#windows.get(id);
+    const w = id === undefined || id === -2 || id === 0 ? c.window : this.#known().get(id);
     if (!w || w.isDestroyed()) throw new Error(id === undefined || id === -2 ? 'No current window' : `No window with id: ${id}.`);
     return w;
   }
@@ -581,12 +688,12 @@ export class Extensions {
       for (const f of this.#frames.keys()) if (f.isDestroyed()) this.#frames.delete(f);
       let l = this.#frames.get(frame);
       if (!l) this.#frames.set(frame, l = { id: x.id, events: new Set() });
-      if (on) l.events.add(name); else l.events.delete(name);
+      if (on) { l.events.add(name); this.listened(); } else l.events.delete(name);
       const boot = x.boot.get(name);
       if (on && boot && !x.manifest.background?.service_worker) { x.boot.delete(name); frame.send('crx-event', name, boot); }
     } else {
       const has = x.events.includes(name);
-      if (on !== has) { if (on) x.events.push(name); else x.events.splice(x.events.indexOf(name), 1); this.save(); }
+      if (on !== has) { if (on) { x.events.push(name); this.listened(); } else x.events.splice(x.events.indexOf(name), 1); this.save(); }
       const boot = x.boot.get(name);
       if (on && boot) { x.boot.delete(name); void this.#wake(x, w => w.send('crx-event', name, boot)); } // sent once it runs: until then a message can be lost
     }
@@ -606,12 +713,13 @@ export class Extensions {
     try {
       let worker: Electron.ServiceWorkerMain | undefined;
       // Asked for while it is already starting or stopping, Electron says no; a moment later it says yes.
-      for (let n = 0; !worker; n++) try { worker = await this.session.serviceWorkers.startWorkerForScope(`${SCHEME}//${x.id}/`); } catch (e) { if (n === 5 || !x.enabled) throw e; await new Promise(r => setTimeout(r, 30 * 2 ** n)); }
-      const task = worker.startTask();
-      setTimeout(() => { try { task.end(); } catch { /* the worker went first */ } }, 10_000);
+      for (let n = 0; !worker; n++) try { worker = await this.session.serviceWorkers.startWorkerForScope(`${SCHEME}//${x.id}/`); } catch (e) { if (n === 7 || !x.enabled) throw e; await new Promise(r => setTimeout(r, 30 * 2 ** n)); }
+      this.#stay(worker);
       then(worker);
     } catch (e) { if (x.enabled && this.#all.has(x.id)) console.error(`extensions: ${x.name} did not start:`, (e as Error).message); }
   }
+  /** A worker that was just given something to do is not stopped for a while. */
+  #stay(w: Partial<Electron.ServiceWorkerMain>) { const task = w.startTask?.(); if (task) setTimeout(() => { try { task.end(); } catch { /* the worker went first */ } }, 10_000); }
   #reply(id: unknown, value: unknown, none?: boolean) { const w = this.#waiting.get(String(id)); if (w && !(none && --w.asked > 0)) { this.#waiting.delete(String(id)); w.done(value); } }
   /** Send something that wants an answer. The id is not guessable, so only who was asked can answer. */
   #expect(send: (id: string) => void, ms = 60_000) {
@@ -632,7 +740,7 @@ export class Extensions {
     const ext = isExtensionUrl(url) ? this.#all.get(new URL(url).host) : undefined;
     if (!ext?.enabled) return null;
     const contents = e.type === 'frame' ? e.sender : null;
-    return { ext, contents, window: (contents && this.host.windowOf(contents)) ?? this.#now() };
+    return { ext, contents, from: e.type === 'frame' ? e.senderFrame! : e.serviceWorker, window: (contents && this.host.windowOf(contents)) ?? this.#now() };
   }
   async #answer(e: IpcMainInvokeEvent | IpcMainServiceWorkerInvokeEvent, name: string, args: unknown[]) {
     try {
@@ -660,7 +768,7 @@ export class Extensions {
   #cookieUrl(x: Live, url: Any) { this.#need(x, 'cookies'); if (!this.#reach(x, String(url))) throw new Error(`No host permissions for cookies at url: "${url}".`); return String(url); }
 
   #api: Record<string, (c: Call, ...a: Any[]) => unknown> = {
-    ...this.#faceApi('Title', 'title', 'title', v => v || undefined),
+    ...this.#faceApi('Title', 'title', 'title', v => v ? String(v) : undefined),
     ...this.#faceApi('Popup', 'popup', 'popup', v => String(v ?? '')),
     ...this.#faceApi('BadgeText', 'text', 'text', v => v == null ? undefined : String(v)),
     ...this.#faceApi('BadgeBackgroundColor', 'colour', 'color', v => colour(v, '#5f6368')),
@@ -722,7 +830,7 @@ export class Extensions {
     'windows.get': (c, id, o) => this.#frame(this.#findWindow(c, id), c.ext, o?.populate),
     'windows.getCurrent': (c, o) => this.#frame(this.#findWindow(c), c.ext, o?.populate),
     'windows.getLastFocused': (c, o) => { const w = this.#now(); if (!w) throw new Error('No last-focused window'); return this.#frame(w, c.ext, o?.populate); },
-    'windows.getAll': (c, o) => [...this.#windows.values()].filter(w => !w.isDestroyed()).map(w => this.#frame(w, c.ext, o?.populate)),
+    'windows.getAll': (c, o) => [...this.#known().values()].filter(w => !w.isDestroyed()).map(w => this.#frame(w, c.ext, o?.populate)),
     'windows.create': async (c, o = {}) => {
       if (o.incognito) throw new Error('Extensions do not run in private windows');
       const [url, ...more] = list<string>(o.url).map(u => this.#address(c.ext, u));
@@ -751,6 +859,10 @@ export class Extensions {
 
     'permissions.contains': (c, p = {}) => list<string>(p.permissions).every(n => this.#may(c.ext, n)) && list<string>(p.origins).every(o => hostsOf(c.ext.manifest).some(h => h === o || inPattern.covers(h, o))),
     'permissions.getAll': c => ({ permissions: (c.ext.manifest.permissions ?? []).filter(p => !p.includes('/') && p !== '<all_urls>'), origins: hostsOf(c.ext.manifest) }),
+    'declarativeNetRequest.setExtensionActionOptions': (c, o = {}) => {
+      if (!this.#may(c.ext, ...FILTERS)) throw new Error('This needs the "declarativeNetRequest" permission');
+      if (typeof o.displayActionCountAsBadgeText === 'boolean') { c.ext.counts = o.displayActionCountAsBadgeText; this.save(); this.host.changed(); }
+    },
     'rules.first': c => this.#firstRules(c.ext),
     'rules.done': (c, ok) => { if (ok) { c.ext.ruled = c.ext.version; this.save(); } this.#rules.get(c.ext.id)?.done(); },
     'permissions.request': async (c, p, gesture) => {
@@ -783,9 +895,9 @@ export class Extensions {
       if (c.ext.menus.some(o => o.id === m.id)) throw new Error(`Cannot create item with duplicate id ${m.id}`);
       if (m.parentId !== undefined && !c.ext.menus.some(o => o.id === m.parentId)) throw new Error(`Cannot find menu item with id ${m.parentId}`);
       if (c.ext.menus.length >= 1000) throw new Error('Too many menu items');
-      c.ext.menus.push({ ...m, contexts: m.contexts && list(m.contexts) }); this.save();
+      c.ext.menus.push(menuEntry(m)); this.save();
     },
-    'contextMenus.update': (c, id, change) => { const m = c.ext.menus.find(o => o.id === id); if (!m) throw new Error(`Cannot find menu item with id ${id}`); Object.assign(m, change, { id }); this.save(); },
+    'contextMenus.update': (c, id, change) => { const m = c.ext.menus.find(o => o.id === id); if (!m) throw new Error(`Cannot find menu item with id ${id}`); Object.assign(m, menuEntry({ ...m, ...change, id })); this.save(); },
     'contextMenus.remove': (c, id) => {
       if (!c.ext.menus.some(o => o.id === id)) throw new Error(`Cannot find menu item with id ${id}`);
       for (const gone = new Set([id]); gone.size;) { const [next] = gone; gone.delete(next); for (const m of c.ext.menus) if (m.parentId === next) gone.add(m.id); c.ext.menus = c.ext.menus.filter(m => m.id !== next); }
@@ -825,25 +937,46 @@ export class Extensions {
     'notifications.getAll': c => Object.fromEntries([...this.#notices.keys()].filter(k => k.startsWith(c.ext.id)).map(k => [k.slice(c.ext.id.length + 1), true])),
     'notifications.getPermissionLevel': () => Notification.isSupported() ? 'granted' : 'denied',
 
-    'downloads.download': (c, o) => {
-      this.#need(c.ext, 'downloads');
-      const url = new URL(o.url).href, id = (this.#downloads.at(-1)?.id ?? 0) + 1;
-      if (!/^(https?|data):/.test(url)) throw new Error('Only http, https and data addresses can be downloaded');
-      this.#downloads.push({ id, url, filename: String(o.filename ?? '').split(/[\\/]/).at(-1)!, state: 'waiting', cancel() {} });
-      this.session.downloadURL(url);
-      return id;
+    'port.post': (c, id, message) => { const l = this.#lines.get(id); if (l?.ext === c.ext.id) l.post(message); },
+    'port.close': (c, id) => { const l = this.#lines.get(id); if (l?.ext === c.ext.id) { this.#lines.delete(id); l.close(); } },
+    'native.connect': async (c, id, name) => {
+      if (typeof id !== 'string' || this.#lines.has(id)) throw new Error('Bad arguments');
+      const host = await this.#program(c.ext, name), task = 'startTask' in c.from ? (c.from as Electron.ServiceWorkerMain).startTask() : null; // a worker with a line open is not put to sleep
+      const over = (error: string) => { try { task?.end(); } catch { /* the worker went first */ } if (this.#lines.delete(id) && !c.from.isDestroyed()) c.from.send('crx-event', `port ${id}`, ['close', error]); };
+      const { post, close } = talk(host, c.ext.id, message => { if (!c.from.isDestroyed()) c.from.send('crx-event', `port ${id}`, ['message', message]); }, over);
+      this.#lines.set(id, { ext: c.ext.id, to: [c.from], post, close });
+      const left = () => { if (this.#lines.delete(id)) close(); };
+      for (const e of ['did-navigate', 'render-process-gone', 'destroyed'] as const) c.contents?.once(e as 'destroyed', left);
     },
-    'downloads.search': (c, q = {}) => { this.#need(c.ext, 'downloads'); return this.#downloads.filter(d => q.id === undefined || d.id === q.id).map(({ id, url, filename, state }) => ({ id, url, filename, state: state === 'waiting' ? 'in_progress' : state })); },
-    'downloads.cancel': (c, id) => { this.#need(c.ext, 'downloads'); this.#downloads.find(d => d.id === id)?.cancel(); },
+    'native.send': async (c, name, message) => {
+      const host = await this.#program(c.ext, name);
+      return new Promise((done, fail) => { const line = talk(host, c.ext.id, m => { done(m); line.close(); }, error => fail(new Error(error))); line.post(message); });
+    },
     'search.query': async (c, { text, disposition = 'CURRENT_TAB', tabId }) => {
       this.#need(c.ext, 'search');
       const url = this.host.searchUrl(String(text));
       if (disposition === 'NEW_TAB') await this.host.openTab({ url, active: true, window: c.window }); else if (disposition === 'NEW_WINDOW') await this.host.openWindow({ url, focused: true }); else await this.#findTab(c, tabId).contents.loadURL(url).catch(() => {});
     },
-    // There is no side panel in Kudzu, so the page opens in a tab.
-    'sidePanel.setOptions': (c, o) => { this.#panels.set(c.ext.id, { ...this.#panels.get(c.ext.id), ...o }); },
-    'sidePanel.getOptions': c => ({ enabled: true, path: c.ext.manifest.side_panel?.default_path, ...this.#panels.get(c.ext.id) }),
-    'sidePanel.open': async c => { const path = this.#panels.get(c.ext.id)?.path ?? c.ext.manifest.side_panel?.default_path; if (!path) throw new Error('No side panel to open'); await this.host.openTab({ url: this.#address(c.ext, path), active: true, window: c.window }); },
+    'sidePanel.setOptions': (c, { tabId, path, enabled } = {}) => {
+      this.#need(c.ext, 'sidePanel');
+      if (path !== undefined && !this.#ownPage(c.ext, path)) throw new Error('The side panel shows only pages of the extension');
+      const all = this.#panels.get(c.ext.id) ?? new Map<number, Any>(), key = tabId ?? 0;
+      all.set(key, { ...all.get(key), ...(path === undefined ? {} : { path }), ...(enabled === undefined ? {} : { enabled: !!enabled }) }); this.#panels.set(c.ext.id, all);
+      this.panelChanged(c.ext.id);
+    },
+    'sidePanel.getOptions': (c, { tabId } = {}) => { this.#need(c.ext, 'sidePanel'); const o = this.#panel(c.ext, tabId); return { enabled: o.enabled, path: o.path, ...(tabId === undefined ? {} : { tabId }) }; },
+    'sidePanel.open': (c, { tabId, windowId } = {}, gesture) => {
+      this.#need(c.ext, 'sidePanel');
+      if (!(c.contents ? gesture : Date.now() - c.ext.gestureAt < 5000)) throw new Error('`sidePanel.open()` may only be called in response to a user gesture.');
+      const t = tabId === undefined ? this.host.tabs().find(t => t.active && t.window === this.#findWindow(c, windowId)) : this.#findTab(c, tabId);
+      if (!t || !this.panelFor(c.ext.id, t.contents.id)) throw new Error('No active side panel');
+      this.openPanel(c.ext.id, t);
+    },
+    'sidePanel.close': (c, { tabId, windowId } = {}) => { this.#need(c.ext, 'sidePanel'); this.host.hidePanel?.(c.ext.id, tabId === undefined ? this.#findWindow(c, windowId) : this.#findTab(c, tabId).window); },
+    'sidePanel.setPanelBehavior': (c, { openPanelOnActionClick } = {}) => { this.#need(c.ext, 'sidePanel'); if (typeof openPanelOnActionClick === 'boolean') { c.ext.panelOnClick = openPanelOnActionClick; this.save(); } },
+    'sidePanel.getPanelBehavior': c => ({ openPanelOnActionClick: !!c.ext.panelOnClick }),
+    'omnibox.suggest': (c, id, all) => { const w = this.#typing; if (w && w.ext === c.ext.id && w.id === id) w.done(list<Any>(all).slice(0, 8).filter(s => typeof s?.content === 'string').map(s => ({ content: s.content.slice(0, 2000), description: plainOf(s.description) }))); },
+    'omnibox.setDefaultSuggestion': (c, { description } = {}) => { this.#defaults.set(c.ext.id, plainOf(description)); },
     'identity.launchWebAuthFlow': async (c, { url, interactive }) => {
       this.#need(c.ext, 'identity');
       if (!interactive) throw new Error('User interaction required.');
@@ -883,10 +1016,69 @@ export class Extensions {
       return Promise.any(frames.map(async f => { const r = await this.#expect(id => f.send('crx-to-script', id, c.ext.id, message, { id: c.ext.id, origin: `${SCHEME}//${c.ext.id}` })); if (r.error !== undefined) throw new Error(r.error); return r.value ?? undefined; })).catch(e => { throw e.errors?.[0] ?? e; });
     },
   };
-  #panels = new Map<string, Any>();
+  // The side panel: options for all tabs, kept under 0, and for single ones
+  #panels = new Map<string, Map<number, { path?: string; enabled?: boolean }>>();
+  #panel(x: Live, tab?: number) {
+    const all = this.#panels.get(x.id), o = { enabled: true, path: x.manifest.side_panel?.default_path, ...all?.get(0), ...(tab === undefined ? {} : all?.get(tab)) };
+    return { ...o, enabled: o.enabled && !!o.path };
+  }
+  /** The page of its side panel for a tab, if it has one there. */
+  panelFor(id: string, tab?: number) { const x = this.#must(id), o = this.#panel(x, tab); return this.#may(x, 'sidePanel') && o.enabled ? this.#ownPage(x, o.path) : null; }
+  openPanel(id: string, t: HostTab | WebContents) {
+    const at = 'contents' in t ? t : this.#hostTab(t.id), url = at && this.panelFor(id, at.contents.id);
+    if (url) this.host.showPanel?.({ id, title: this.#must(id).name, url, window: at.window });
+  }
+  /** Whether pressing its button is what opens and closes it. */
+  panelClick(id: string, tab: WebContents) { const x = this.#must(id); return !!x.panelOnClick && !this.#face(x, tab.id).popup; }
+  /** Its options changed, or another tab is in front. */
+  panelChanged: (id: string) => void = () => {};
+
+  // The address bar
+  #typing: { ext: string; id: number; done(v: { content: string; description: string }[]): void } | null = null;
+  #defaults = new Map<string, string>(); #asked = 0; #with = '';
+  /** What was typed begins with an extension's word and a space. */
+  keyword(text: string) { const [, word, rest] = /^(\S+)\s(.*)$/s.exec(text) ?? [], x = word ? this.running().find(x => x.manifest.omnibox?.keyword?.toLowerCase() === word.toLowerCase()) : undefined; return x ? { x, rest: rest! } : null; }
+  async typed(text: string) {
+    const at = this.keyword(text);
+    if (!at) { this.#with = ''; return null; }
+    const { x, rest } = at, id = ++this.#asked;
+    this.#typing?.done([]);
+    if (this.#with !== x.id) { this.#with = x.id; this.#send(x, 'omnibox.onInputStarted', []); }
+    const more = await new Promise<{ content: string; description: string }[]>(done => { const w = this.#typing = { ext: x.id, id, done }; setTimeout(() => { if (this.#typing === w) done([]); }, 400); if (!this.#send(x, 'omnibox.onInputChanged', [rest, id])) done([]); });
+    return { id: x.id, name: x.name, icon: this.#icon(x), rest, first: (this.#defaults.get(x.id) ?? `Run ${x.name}: %s`).replaceAll('%s', rest), more };
+  }
+  entered(id: string, text: string, elsewhere: boolean) { const x = this.#must(id); this.#with = ''; x.gestureAt = Date.now(); this.#send(x, 'omnibox.onInputEntered', [text, elsewhere ? 'newForegroundTab' : 'currentTab']); }
   #allFrames(c: Call, tab: number) {
     return this.#findTab(c, tab).contents.mainFrame.framesInSubtree.map(f => ({ frameId: frameId(f), parentFrameId: f.parent ? frameId(f.parent) : -1, processId: f.processId, url: f.url, errorOccurred: false, documentLifecycle: 'active', frameType: f.parent ? 'sub_frame' : 'outermost_frame' }));
   }
+
+  // Lines ---------------------------------------------------------------------------------------------------------------
+  #lines = new Map<string, Line>();
+  /** Hang up where either end is gone. */
+  #sweepLines(gone?: Context) {
+    for (const [id, l] of this.#lines) {
+      const lost = l.frame && (l.frame === gone || l.frame.isDestroyed());
+      l.to = l.to.filter(c => c !== gone && !c.isDestroyed());
+      if (lost) for (const c of l.to) c.send('crx-event', `port ${id}`, ['close', '']);
+      if (lost || (!l.to.length && !l.early) || !this.#all.get(l.ext)?.enabled) { this.#lines.delete(id); l.close(); }
+    }
+  }
+  #refused = new Set<string>(); #asking = new Map<string, Promise<boolean>>();
+  /** A program is started only if it named this extension itself and you said yes, once for each program and place. */
+  async #program(x: Live, name: string) {
+    this.#need(x, 'nativeMessaging');
+    const host = await findHost(name, x.id, hostFolders(join(this.dir, '..', 'NativeMessagingHosts'))), key = `${x.id} ${name} ${host.path}`;
+    if (x.programs?.[name] !== host.path) {
+      if (this.#refused.has(key)) throw new Error('Access to the specified native messaging host is forbidden.');
+      let answer = this.#asking.get(key);
+      if (!answer) this.#asking.set(key, answer = this.host.confirm({ message: `Let ${x.name} talk to a program on this computer?`, detail: `${host.description || host.name}\n${host.path}\n\nThe program can do whatever you can on this computer.`, ok: 'Allow' }).finally(() => this.#asking.delete(key)));
+      if (!await answer) { this.#refused.add(key); throw new Error('Access to the specified native messaging host is forbidden.'); }
+      x.programs = { ...x.programs, [name]: host.path }; this.save(); this.host.changed();
+    }
+    return host;
+  }
+  /** Take back a yes. What runs on it is hung up. */
+  forbid(id: string, name: string) { const x = this.#must(id); if (x.programs) delete x.programs[name]; for (const [at, l] of this.#lines) if (l.ext === id && !l.frame) { this.#lines.delete(at); l.close(); for (const c of l.to) if (!c.isDestroyed()) c.send('crx-event', `port ${at}`, ['close', 'Native host has exited.']); } this.save(); this.host.changed(); }
 
   // User scripts --------------------------------------------------------------------------------------------------------
   #saveScripts(x: Live) { void mkdir(join(this.dir, x.id), { recursive: true }).then(() => this.#write(join(this.dir, x.id, 'scripts.json'), { scripts: [...x.scripts.values()], worlds: [...x.worlds] })).catch(e => console.error('extensions:', e.message)); }
@@ -906,7 +1098,7 @@ export class Extensions {
   /** The page asks before its navigation is known here to be over, so its word for its address counts only if that is where the frame is or is going. */
   #scriptsFor(f: WebFrameMain, says: string): Injection[] {
     for (const old of this.#scripted.keys()) if (old.isDestroyed()) this.#scripted.delete(old);
-    this.#scripted.delete(f);
+    this.#scripted.delete(f); if (this.#lines.size) this.#sweepLines(f);
     const url = says, out: Injection[] = [], plain = (u = '') => u.split('#')[0];
     if (plain(url) !== plain(f.url) && plain(url) !== plain(this.#going.get(f.frameTreeNodeId))) return out;
     if (new URL(url).origin === STORE) return out;
@@ -917,6 +1109,24 @@ export class Extensions {
       out.push(this.#injection(x, s));
     }
     return out;
+  }
+  async #scriptLine(e: IpcMainEvent, id: string, line: string, what: unknown, value: unknown) {
+    const f = e.senderFrame!, had = this.#lines.get(line);
+    const pass = (l: Line, message: unknown) => { for (const c of l.to) if (!c.isDestroyed()) { this.#stay(c as Electron.ServiceWorkerMain); c.send('crx-event', `port ${line}`, ['message', message]); } };
+    if (what === 'post') { if (had?.frame === f) { if (had.early) had.early.push(value); else pass(had, value); } return; }
+    if (what === 'close') { if (had?.frame === f) { this.#lines.delete(line); for (const c of had.to) if (!c.isDestroyed()) c.send('crx-event', `port ${line}`, ['close', '']); } return; }
+    const x = this.#all.get(id), t = this.#hostTab(e.sender.id), event = 'runtime.onUserScriptConnect';
+    const back = (kind: string, v: unknown) => { if (!f.isDestroyed()) f.send('crx-script-port', line, kind, v); };
+    if (had || line.length > 60 || !x?.enabled || !this.#scripted.get(f)?.has(id) || ![...x.worlds.values()].some(w => w.messaging)) return back('close', 'Extension context invalidated.');
+    this.#sweepLines();
+    const to: Context[] = [...this.#frames].filter(([c, l]) => l.id === id && l.events.has(event) && !c.isDestroyed()).map(([c]) => c);
+    const made: Line = { ext: id, to, frame: f, early: [], post: v => back('message', v), close: () => back('close', '') };
+    this.#lines.set(line, made);
+    if (x.manifest.background?.service_worker && x.events.includes(event)) await new Promise<void>(done => { void this.#wake(x, w => { to.push(w); done(); }).then(done); });
+    if (!to.length) { this.#lines.delete(line); return back('close', 'Could not establish connection. Receiving end does not exist.'); }
+    for (const c of to) if (!c.isDestroyed()) c.send('crx-event', event, [{ line, name: String(value).slice(0, 500), sender: { id, url: f.url, origin: f.origin, frameId: frameId(f), documentLifecycle: 'active', ...(t ? { tab: this.#tab(t, x) } : {}) } }]);
+    for (const m of made.early!) pass(made, m);
+    delete made.early;
   }
   async #fromScript(e: IpcMainInvokeEvent, id: string, message: unknown) {
     const f = e.senderFrame, x = this.#all.get(id), t = this.#hostTab(e.sender.id);
@@ -946,7 +1156,7 @@ export class Extensions {
       case 'enableAppLauncher': case 'setStoreLogin': return undefined;
       case 'getAll': return [...this.#all.values()].map(x => this.#about(x));
       case 'get': return this.#about(this.#must(args[0]));
-      case 'setEnabled': { const x = this.#must(args[0]); if (!args[1] || await this.host.confirm({ message: `Turn on ${x.name}?`, detail: this.#plea(asked(x.manifest)), ok: 'Turn on' })) await this.setEnabled(x.id, !!args[1]); return undefined; }
+      case 'setEnabled': { const x = this.#must(args[0]); if (await this.host.confirm(args[1] ? { message: `Turn on ${x.name}?`, detail: this.#plea(asked(x.manifest)), ok: 'Turn on' } : { message: `Turn off ${x.name}?`, detail: 'You can turn it on again on the extensions page.', ok: 'Turn off' })) await this.setEnabled(x.id, !!args[1]); return undefined; }
       case 'uninstall': { const x = this.#must(args[0]); if (!await this.host.confirm({ message: `Remove ${x.name}?`, detail: 'What it has stored here goes with it.', ok: 'Remove' })) throw new Error('User cancelled uninstall'); await this.remove(x.id); return undefined; }
       default: throw new Error(`${name} is not supported`);
     }

@@ -1,15 +1,18 @@
-import { WebContentsView, dialog, nativeImage, type NavigationEntry, type WebContents, type WebPreferences } from 'electron';
+import { WebContentsView, dialog, nativeImage, webFrameMain, type NavigationEntry, type WebContents, type WebPreferences } from 'electron';
 import { pathToFileURL } from 'node:url';
+import type { Offer } from './fill.ts';
+import { bodyOf, pixels } from './body.ts';
+import { filePrefs } from './files.ts';
 import type { Kudzu } from './kudzu.ts';
 import type { Win } from './window.ts';
+import { blank } from './page.ts';
 import { LOCAL, hostName, isWeb, siteOf } from '../shared/site.ts';
 import { INNER, type Ask, type Changes, type Inner, type LedgerRow } from '../shared/types.ts';
 
 export interface Saved {
   entries?: NavigationEntry[]; index?: number; inner?: Inner | null; pinned?: boolean; group?: number | null; muted?: boolean;
-  trail?: number | null; way?: (number | null)[]; base?: number | null; usedAt?: number;
+  trail?: number | null; way?: (number | null)[]; base?: number | null; usedAt?: number; reading?: string;
 }
-export type Login = { username: string; password?: string };
 const strip = (u: string) => u.replace(/[?#].*$/, '');
 
 export class Tab {
@@ -27,11 +30,13 @@ export class Tab {
   trail: number | null = null; way: (number | null)[] = []; base: number | null = null;
   been = new Set<string>(); hops = new Set<string>(); // sites in its history, and sites it was only sent through
   ledger = new Map<string, LedgerRow>(); changes: Changes | null = null; read = false; dirty = false; pointed = '';
-  half = { site: '', username: '' }; offer: { origin: string; username: string; password: string; update: boolean; via: string | null } | null = null;
-  asks: (Ask & { done: (yes: boolean) => void })[] = [];
+  offer: Offer | null = null;
+  asks: (Ask & { key: string; done: (yes: boolean | null) => void })[] = [];
   waiting: ((now: boolean) => void)[] = []; // questions in a dialog, until this tab is in front
   copy: number | null = null; // the remembered page this shows
-  popupsBlocked = 0; popupsOk = false;
+  local = false; // a file on this computer
+  popupsBlocked = 0;
+  page = blank();
   #gestureAt = 0; #visit = 0; #upgrade: { from: string; timer: NodeJS.Timeout } | null = null; #leaving = ''; #going = '';
 
   constructor(k: Kudzu, win: Win, id: number, saved: Saved = {}) {
@@ -40,11 +45,15 @@ export class Tab {
     this.entries = saved.entries ?? []; this.index = saved.index ?? this.entries.length - 1;
     this.pinned = !!saved.pinned; this.group = saved.group ?? null; this.muted = !!saved.muted;
     this.trail = win.private ? null : saved.trail ?? null; this.way = saved.way ?? []; this.base = saved.base ?? null; this.usedAt = saved.usedAt ?? Date.now();
+    this.page.want = saved.reading ?? '';
     const at = this.entries[this.index];
+    this.local = !!at?.url.startsWith('file:');
     if (at) { this.url = at.url; this.title = at.title; this.icon = this.#storedIcon(at.url); }
     for (const e of this.entries) this.been.add(siteOf(e.url));
   }
-  get wc(): WebContents | null { return this.view && !this.view.webContents.isDestroyed() ? this.view.webContents : null; }
+  get wc(): WebContents | null { const wc = this.view?.webContents as WebContents | undefined /* gone from the view once destroyed */; return wc && !wc.isDestroyed() ? wc : null; }
+  /** What is looked at: the reader, where it is open over the page. */
+  get face(): WebContents | null { return this.page.reader?.view.webContents ?? this.wc; }
   get site() { return this.copy ? '' : siteOf(this.url); }
   get shown() { return this.pending ?? this.url; }
   get awake() { return !!this.view; }
@@ -59,7 +68,7 @@ export class Tab {
     // The page state of each step holds its scroll position and half-written forms. Thirty steps are plenty.
     const cut = Math.max(0, this.index - 29);
     return { entries: this.entries.length || !this.pending ? this.entries.slice(cut, this.index + 10) : [{ url: this.pending, title: '' }], index: this.entries.length ? this.index - cut : 0, inner: this.inner, pinned: this.pinned, group: this.group, muted: this.muted,
-      trail: this.trail, way: this.way.slice(cut), base: this.base, usedAt: this.usedAt };
+      trail: this.trail, way: this.way.slice(cut), base: this.base, usedAt: this.usedAt, reading: this.page.reader?.url || this.page.want || undefined };
   }
 
   // Loading -------------------------------------------------------------------------------------------------------------
@@ -80,8 +89,11 @@ export class Tab {
   }
   #prefs(): WebPreferences {
     if (this.copy) return { session: this.k.sites.copies, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false };
+    if (this.local) return filePrefs(this.k);
     return { session: this.win.private ? this.k.sites.secret : this.k.sites.main, preload: this.k.pagePreload, sandbox: true, contextIsolation: true, nodeIntegration: false,
-      nodeIntegrationInSubFrames: true /* only lets preloads into frames, where extensions need them; still sandboxed */, plugins: true /* the PDF viewer */, spellcheck: this.k.store.settings.spellcheck, autoplayPolicy: 'document-user-activation-required', safeDialogs: true };
+      nodeIntegrationInSubFrames: true /* only lets preloads into frames, where extensions need them; still sandboxed */, plugins: true /* the PDF viewer */, spellcheck: this.k.store.settings.spellcheck, autoplayPolicy: 'document-user-activation-required', safeDialogs: true, additionalArguments: this.k.store.settings.gpc ? ['--gpc'] : [],
+      disableBlinkFeatures: 'DocumentPictureInPictureAPI' /* says yes and shows nothing; without it sites float the video alone */, focusOnNavigation: false /* or a page beside the active one takes the keyboard by going somewhere */,
+      ...this.k.face.prefs() };
   }
   /** `bare`: typed without a scheme, so that nobody has said it is https. */
   go(url: string, referrer?: string, bare = false) {
@@ -91,8 +103,6 @@ export class Tab {
       const plain = url.replace(/^https:/, 'http:');
       if (this.k.sites.plainHttp.has(new URL(url).hostname)) url = plain; else this.upgrading(plain, 10_000);
     }
-    // Without the request listeners, addresses you type are still tried over https first.
-    if (this.k.sites.filteredBy().length && this.k.sites.shouldUpgrade(url)) { this.upgrading(url); url = url.replace(/^http:/, 'https:'); }
     this.wake();
     this.inner = null; this.error = null; this.pending = url; this.loading = true;
     this.wc!.loadURL(url, referrer ? { httpReferrer: referrer } : {}).catch(() => { /* did-fail-load has it */ });
@@ -108,11 +118,12 @@ export class Tab {
   }
   goInner(page: Inner) { this.inner = page; if (!this.view) this.start = page; this.win.layout(); this.changed(); }
 
-  get canBack() { return this.inner ? this.view !== null && this.inner !== this.start : !!this.wc?.navigationHistory.canGoBack() || this.start !== null && !!this.view; }
+  get canBack() { return !!this.page.reader || (this.inner ? this.view !== null && this.inner !== this.start : !!this.wc?.navigationHistory.canGoBack() || this.start !== null && !!this.view); }
   get canForward() { return this.inner ? this.view !== null && this.inner === this.start && this.entries.length > 0 : !!this.wc?.navigationHistory.canGoForward(); }
   step(by: -1 | 1) {
     this.wake();
     const history = this.wc!.navigationHistory;
+    if (this.page.reader && by < 0 && !this.inner) return void this.k.page.read(this, false);
     if (this.inner) { if (by < 0 ? this.canBack : this.canForward) { this.inner = null; this.win.layout(); this.changed(); } return; }
     if (by < 0 && !history.canGoBack() && this.start && this.view) return this.goInner(this.start);
     if (by < 0 ? history.canGoBack() : history.canGoForward()) { this.error = null; if (by < 0) history.goBack(); else history.goForward(); this.win.layout(); }
@@ -135,7 +146,7 @@ export class Tab {
     if (!up) return false;
     this.#endUpgrade();
     this.k.sites.plainHttp.add(new URL(up.from).hostname);
-    this.go(up.from);
+    if (this.k.sites.guard?.up) void this.k.sites.tellGuard().then(() => this.go(up.from)); else this.go(up.from);
     return true;
   }
   stop() { this.#endUpgrade(); this.pending = null; this.wc?.stop(); this.win.push(); }
@@ -143,7 +154,7 @@ export class Tab {
   downloading() {
     this.#endUpgrade(); this.pending = null;
     const wc = this.wc;
-    if (wc && !this.entries.length && !wc.mainFrame.url) setImmediate(() => { if (this.wc !== wc) return; if (this.win.tabs.length > 1) this.close(true); else this.goInner('start'); });
+    if (wc && !this.entries.length && !wc.mainFrame.url) setImmediate(() => { if (this.wc !== wc) return; if (this.win.tabs.length > 1 || this.win.peek === this) this.close(true); else this.goInner('start'); });
     this.win.push();
   }
   mute(on: boolean) { this.muted = on; this.wc?.setAudioMuted(on); this.changed(); }
@@ -163,7 +174,7 @@ export class Tab {
   }
   #detach() {
     const view = this.view;
-    this.view = null;
+    this.view = null; this.k.page.gone(this);
     if (view) { this.win.root.removeChildView(view); this.k.byContents.delete(this.#wcId); }
   }
   #wcId = 0;
@@ -179,14 +190,19 @@ export class Tab {
     this.win.root.addChildView(view, 0);
     if (this.muted) wc.setAudioMuted(true);
     if (!this.copy) wc.setWebRTCIPHandlingPolicy(this.k.store.settings.webrtc ? 'default_public_interface_only' : 'default');
-    if (!this.copy && !this.win.private) this.k.extensions?.tabAdded(wc, this.win.base);
+    if (!this.copy && !this.local && !this.win.private && this.win.peek !== this) this.k.extensions?.tabAdded(wc, this.win.base);
+    this.k.page.attached(this, wc);
 
-    wc.on('did-start-navigation', d => { if (d.isMainFrame && !d.isSameDocument) { this.#leaving = this.url; this.#going = d.url; } });
+    wc.on('did-start-navigation', d => { if (d.isMainFrame && !d.isSameDocument) {
+      this.#leaving = this.url; this.#going = d.url; this.badCertificate = null;
+      if (this.pending !== null && d.initiator && strip(d.url) !== strip(this.pending)) { this.pending = null; this.win.push(); } // the page went somewhere instead: the bar does not go on saying where you wanted to go
+    } });
     // Every document may have stored something; and a redirect is a site you were sent through.
     wc.on('did-frame-navigate', (_e, url) => { const site = siteOf(url); if (site && site === this.site && !this.win.private && !this.copy) this.k.sites.stored(new URL(url).origin, site); });
     wc.on('did-redirect-navigation', d => { if (d.isMainFrame && this.#going) this.hops.add(siteOf(this.#going)); if (d.isMainFrame) this.#going = d.url; });
     wc.on('did-navigate', (_e, url) => { if (live()) this.#arrive(url, false); });
     wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain && live()) this.#arrive(url, true); });
+    wc.on('did-frame-navigate', (_e, _url, code, _text, isMain, process, routing) => { if (live()) this.k.filler.arrived(this, isMain ? null : webFrameMain.fromId(process, routing)?.frameTreeNodeId ?? -1, code); });
     wc.on('page-title-updated', (_e, title) => {
       if (!live() || this.copy) return;
       this.title = title;
@@ -200,12 +216,12 @@ export class Tab {
     wc.on('page-favicon-updated', (_e, urls) => void this.#fetchIcon(urls));
     wc.on('did-start-loading', () => { if (live()) { this.loading = true; this.win.push(); } });
     wc.on('did-stop-loading', () => { if (live()) {
-      this.loading = false; this.remember(); void this.#count();
+      this.loading = false; this.remember();
       if (this.pending !== null) { // stopped, or there was nothing to show: the page before is still the one there
         this.pending = null;
         if (!this.entries.length && !this.error && !wc.mainFrame.url) this.goInner('start');
       }
-      this.changed(); if (!this.error && !this.copy && !this.inner) void this.k.memory.compare(this); } });
+      this.changed(); if (!this.error && !this.copy && !this.inner) void this.k.memory.compare(this); this.k.filler.settled(this); } });
     wc.on('did-fail-load', (_e, code, text, url, isMain) => {
       if (!isMain || !live()) return;
       // Aborted: replaced by something newer, stopped, or a download. Not to be tried again over http.
@@ -217,21 +233,24 @@ export class Tab {
       this.win.layout(); this.win.push();
     });
     wc.on('render-process-gone', (_e, why) => { if (live() && why.reason !== 'clean-exit') { this.error = `The page's process ended (${why.reason}).`; this.win.layout(); this.win.push(); } });
-    wc.on('audio-state-changed', e => { this.audible = e.audible; this.win.push(); });
+    wc.on('audio-state-changed', e => { this.audible = e.audible; this.k.media.heard(this); this.win.push(); });
     wc.on('dom-ready', () => { if (!this.copy) void this.k.applyMods(wc); });
-    wc.on('before-input-event', (e, input) => { if (input.type === 'keyDown') this.#gestureAt = Date.now(); if (this.win.shortcut(input)) e.preventDefault(); });
+    wc.on('before-input-event', (e, input) => { if (input.type === 'keyDown') this.#gestureAt = Date.now(); if (this.k.filler.key(this, input)) return e.preventDefault(); if (this.win.shortcut(input)) e.preventDefault(); });
     wc.on('input-event', (_e, input) => {
+      if (input.type === 'mouseMove' || input.type === 'mouseLeave') this.edge(input);
       if (input.type !== 'mouseDown' && input.type !== 'mouseUp') return;
       this.#gestureAt = Date.now();
+      if (input.type === 'mouseDown') this.win.turnTo(this);
       // Chromium takes these two through the page's history by itself, unless the page wants them. Before its first page is ours.
       if (input.type === 'mouseUp' && (input as Electron.MouseInputEvent).button as string === 'back' && !wc.navigationHistory.canGoBack()) setImmediate(() => live() && this.step(-1));
     });
     wc.on('context-menu', (_e, p) => this.k.menus.page(this, p));
-    wc.on('enter-html-full-screen', () => this.win.pageFullscreen(true));
+    wc.on('enter-html-full-screen', () => { this.win.turnTo(this); this.win.pageFullscreen(true); });
     wc.on('leave-html-full-screen', () => this.win.pageFullscreen(false));
     wc.on('found-in-page', (_e, r) => this.win.tell('found', { at: r.activeMatchOrdinal, of: r.matches }));
-    wc.on('update-target-url', (_e, url) => { if (this.win.active === this) this.win.tell('hover', url); });
-    wc.on('zoom-changed', (_e, dir) => this.win.zoom(dir === 'in' ? 1 : -1));
+    wc.on('update-target-url', (_e, url) => { if (this.win.shows(this)) this.win.tell('hover', url); });
+    wc.on('zoom-changed', (_e, dir) => this.win.zoom(dir === 'in' ? 1 : -1, this));
+    wc.on('focus', () => { if (live()) this.win.turnTo(this); }); // a click inside a frame from elsewhere is seen only by this
     wc.on('will-prevent-unload', e => {
       this.win.show(this);
       const leave = dialog.showMessageBoxSync(this.win.base, { message: `Leave ${isWeb(this.url) ? hostName(this.url) : 'this page'}?`, detail: 'What you have entered there may be lost.', buttons: ['Leave', 'Stay'], defaultId: 1, cancelId: 1 });
@@ -239,15 +258,19 @@ export class Tab {
       this.#endUpgrade(); this.pending = null;
       this.win.leaving?.(true); this.win.push();
     });
-    wc.on('destroyed', () => { this.k.byContents.delete(this.#wcId); if (live()) { this.view = null; this.win.drop(this); } });
+    wc.on('destroyed', () => { this.k.byContents.delete(this.#wcId); if (live()) { this.view = null; this.k.page.gone(this); this.win.drop(this); } });
     wc.setWindowOpenHandler(d => this.#opens(d));
-    if (this.copy) wc.on('will-navigate', e => { e.preventDefault(); if (isWeb(e.url)) this.win.open(e.url, { opener: this }); }); // a link in a copy leads to the live web
+    this.k.face.attached(this, wc);
+    if (this.copy || this.local) wc.on('will-navigate', e => { if (this.local && e.url.startsWith('file:')) return; e.preventDefault(); if (isWeb(e.url)) this.win.open(e.url, { opener: this }); }); // a link in a copy leads to the live web
   }
+  /** The pointer moved over the page, or left it. */
+  edge(input: Electron.InputEvent) { if (!this.win.side) this.win.edge(input.type === 'mouseMove' && (input as Electron.MouseInputEvent).x < 2 && this.view!.getBounds().x < 2); }
   #opens({ url, features, disposition }: Electron.HandlerDetails): Electron.WindowOpenHandlerResponse {
-    if (this.copy) { if (isWeb(url)) setImmediate(() => this.win.open(url, { opener: this })); return { action: 'deny' }; }
-    if (!this.hadGesture() && !this.popupsOk && !(isWeb(this.url) && this.k.sites.allowed(new URL(this.url).origin, 'popups', this.win.private))) { this.popupsBlocked++; this.win.push(); return { action: 'deny' }; }
+    if (this.copy || this.local) { if (isWeb(url)) setImmediate(() => this.win.open(url, { opener: this })); return { action: 'deny' }; }
+    const popupsOk = isWeb(this.url) && this.k.sites.allowed(new URL(this.url).origin, 'popups', this.win.private);
+    if (!this.hadGesture() && !popupsOk) { this.popupsBlocked++; this.win.push(); return { action: 'deny' }; }
     if (url && !isWeb(url) && !/^(about:blank|blob:|data:|view-source:)/.test(url) && !(url.startsWith('chrome-extension:') && this.url.startsWith('chrome-extension:'))) return { action: 'deny' };
-    if (!this.popupsOk) this.#gestureAt = 0; // one press, one window
+    if (!popupsOk) this.#gestureAt = 0; // one press, one window
     return { action: 'allow', outlivesOpener: true, createWindow: options => {
       if (disposition === 'new-window' && features) return this.k.openWindow({ private: this.win.private, popup: options }).tabs[0].wc!;
       const tab = disposition === 'new-window' ? this.k.openWindow({ private: this.win.private, empty: true }).add({ adopt: options })
@@ -256,16 +279,6 @@ export class Tab {
     } };
   }
 
-  /** Who the page talked to, as the page itself has it: when an extension filters, the requests are not seen. */
-  async #count() {
-    const wc = this.wc, url = this.url;
-    if (!wc || this.copy || this.inner || this.win.private || !this.k.sites.filteredBy().length) return;
-    const got = await wc.executeJavaScriptInIsolatedWorld(997, [{ code: "performance.getEntriesByType('resource').slice(0, 2000).map(e => [e.name.slice(0, 300), e.encodedBodySize])" }]).catch(() => []) as [string, number][];
-    if (this.url !== url) return;
-    this.ledger.clear();
-    for (const [to, size] of got) { const site = siteOf(to); if (site) { const row = this.row(site); row.requests++; row.received += size; } }
-    this.win.push();
-  }
   /** The page settled on an address. */
   #arrive(url: string, inPage: boolean) {
     if (this.copy) return;
@@ -273,17 +286,19 @@ export class Tab {
     // A step already in the history is somewhere you go back to, not a visit.
     const known = this.entries[at]?.url === url, replaced = !known && at === this.index && this.entries.length > 0;
     this.#endUpgrade();
+    this.k.page.arrived(this, url, inPage, known);
     this.url = url; this.pending = null; this.error = null; this.badCertificate = null;
+    if (siteOf(before) !== site) this.unasked(); // the questions were another site's
     if (!inPage) { for (const w of this.waiting.splice(0)) w(false); this.dirty = false; this.title = history.getEntryAtIndex(at)?.title || ''; this.popupsBlocked = 0; this.icon = this.#storedIcon(url); }
     if (!inPage || strip(before) !== strip(url)) { this.read = false; this.changes = null; this.arrivedAt = Date.now(); }
-    if (this.offer && siteOf(this.offer.origin) !== site) this.offer = null;
+    if (this.offer && !this.offer.sites.includes(site)) this.offer = null;
     if (site) {
       this.been.add(site);
       if (!this.win.private) {
         sites.stored(new URL(url).origin, site);
         if (!known && (!inPage || strip(before) !== strip(url))) this.#visit = store.visit(url, site, this.title);
         const via = !inPage && !known && this.#leaving ? sites.signedInVia(this, this.#leaving, url) : null;
-        if (via) this.offer = { origin: new URL(url).origin, username: '', password: '', update: false, via };
+        if (via) this.offer = { origin: new URL(url).origin, username: '', password: '', update: false, via, what: 'login', label: '', sites: [site] };
       }
       // A site you were only sent through forgets you at once.
       const hops = [...this.hops].filter(s => !this.been.has(s));
@@ -315,10 +330,12 @@ export class Tab {
     if (!wc || !isWeb(page) || this.copy) return;
     for (const url of urls.slice(0, 3)) {
       try {
-        const res = url.startsWith('data:') ? await fetch(url) : await wc.session.fetch(url, { signal: AbortSignal.timeout(8000), credentials: 'omit' });
-        let type = (res.headers.get('content-type') ?? '').split(';')[0], data = Buffer.from(await res.arrayBuffer());
-        if (!res.ok || !type.startsWith('image/') || !data.length) continue;
-        if (data.length > 12_000 && type !== 'image/svg+xml') {
+        const stop = new AbortController(), late = setTimeout(() => stop.abort(), 8000), res = url.startsWith('data:') ? await fetch(url) : await wc.session.fetch(url, { signal: stop.signal, credentials: 'omit' });
+        let type = (res.headers.get('content-type') ?? '').split(';')[0], data: Buffer | null = null;
+        if (res.ok && type.startsWith('image/')) data = await bodyOf(res, 1_500_000);
+        clearTimeout(late); if (!data) stop.abort();
+        if (!data?.length) continue;
+        if (data.length > 12_000 && type !== 'image/svg+xml' && pixels(data) < 20e6) {
           const small = nativeImage.createFromBuffer(data);
           if (!small.isEmpty()) { data = Buffer.from(small.resize({ width: 32, height: 32, quality: 'best' }).toPNG()); type = 'image/png'; }
         }
@@ -332,40 +349,24 @@ export class Tab {
   }
 
   // Asking, and signing in ----------------------------------------------------------------------------------------------
-  ask(q: { text: string; detail: string; yes: string; no: string }): Promise<boolean> {
-    return new Promise(done => { this.asks.push({ id: Date.now() + Math.random(), ...q, done }); this.win.layout(); this.win.push(); });
+  /** Null when it was never answered: the page went, or asked for too much at once. The same question twice is one. */
+  ask(q: { text: string; detail: string; yes: string; no: string }): Promise<boolean | null> {
+    if (this.win.peek === this) return Promise.resolve(null); // only looked at: it gets nothing
+    const key = JSON.stringify(q), same = this.asks.find(a => a.key === key);
+    if (same) return new Promise(done => { const { done: first } = same; same.done = yes => { first(yes); done(yes); }; });
+    if (this.asks.length > 3) return Promise.resolve(null);
+    return new Promise(done => { this.asks.push({ id: Date.now() + Math.random(), ...q, key, done }); this.win.layout(); this.win.push(); });
   }
+  /** Take back what has not been answered. */
+  unasked() { for (const a of this.asks.splice(0)) a.done(null); }
   answer(yes: boolean) { this.asks.shift()?.done(yes); this.win.layout(); this.win.push(); }
   /** A question in a dialog, put once this tab is the one in front and nothing else is being asked. */
   inFront(d: Parameters<Win['askFor']>[0]): Promise<Record<string, string> | null> {
+    if (this.win.peek === this || this.waiting.length > 3) return Promise.resolve(null);
     return new Promise(done => { this.waiting.push(now => { if (now) void this.win.askFor(d, this).then(done); else done(null); }); this.win.nextAsk(); });
   }
   /** Is this what the page itself loads, or something from its own site? */
   owns(url: string) { return strip(url) === strip(this.#going) || !!this.site && siteOf(url) === this.site; }
-  loginUsed(origin: string, seen: Login) {
-    const { vault, store } = this.k;
-    if (this.win.private || !store.settings.savePasswords) return;
-    if (!seen.password) { this.half = { site: siteOf(origin), username: seen.username }; return; }
-    const username = seen.username || (this.half.site === siteOf(origin) ? this.half.username : ''), known = vault.locked() ? undefined : vault.match(origin, username);
-    if (known?.password === seen.password) { vault.used(known.id); return; }
-    this.offer = { origin, username, password: seen.password, update: !!known, via: null };
-    this.win.layout(); this.win.push();
-  }
-  takeOffer() {
-    const o = this.offer;
-    if (!o) return;
-    if (o.password) this.k.vault.save(o.origin, o.username, o.password);
-    this.k.sites.keep(siteOf(o.origin), true);
-    this.offer = null;
-    this.win.layout(); this.k.pushAll();
-  }
-  fill(id: number) {
-    const login = this.k.vault.get(id), frame = this.wc?.mainFrame;
-    if (!login || !frame || frame.origin !== login.origin) return;
-    frame.send('fill', { origin: login.origin, username: login.username, password: login.password });
-    if (!this.win.private) this.k.vault.used(id);
-    this.win.focus();
-  }
 
   // Trails --------------------------------------------------------------------------------------------------------------
   /** Draw this tab's history as a trail from here on, what it has already been through included. */

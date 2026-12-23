@@ -15,7 +15,8 @@
     "test": "npm run build && node --test test/*.test.mjs",
     "start": "npm run build && node scripts/start.mjs",
     "demo": "npm run build && node scripts/start.mjs --demo",
-    "desktop": "npm run build && node scripts/desktop.mjs"
+    "desktop": "npm run build && node scripts/desktop.mjs",
+    "package": "npm run build && node scripts/package.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

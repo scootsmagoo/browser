@@ -42,7 +42,7 @@ test('its button: pinned to the bar, a badge, a pop-up that fits, and gone with 
   assert.deepEqual([p.width, p.height, p.x + p.width <= 1440], [240, 130, true]);
   await k.press('#bar .ext'); await k.until('it to go', () => !globalThis.kudzu.front.popover); await wait(400); assert.equal(await k.run(() => !!globalThis.kudzu.front.popover), false);
   await k.press('#bar .ext'); await k.until('it again', () => globalThis.kudzu.front.popover);
-  await k.run(() => globalThis.kudzu.front.popover.view.webContents.executeJavaScript('b.click()', true));
+  await k.run(() => globalThis.kudzu.front.popover.view.webContents.executeJavaScript('b.click()', true).catch(() => {})); // it closes under it
   await k.until('the tab it opens', () => globalThis.kudzu.front.active.title === 'Tester options');
 });
 test('its menu entry, its shortcut and its options', async () => {
@@ -52,15 +52,11 @@ test('its menu entry, its shortcut and its options', async () => {
   await k.key('y', 'control', 'shift'); await k.until('word of the key', () => globalThis.kudzu.front.state().extensions[0].title === 'poke on two.localhost');
   await k.act('ext:options', id); await k.until('the page', () => globalThis.kudzu.front.active.title === 'Tester options');
 });
-test('who filters requests is asked, and the one who does not stands aside', async () => {
-  assert.equal(await k.run(() => globalThis.kudzu.store.settings.filter), 'extensions', 'the question was answered with yes');
+test('its rules work beside the browser\'s own look at requests', async () => {
   await k.act('ext:options', id); await k.until('its page', () => globalThis.kudzu.front.active.title === 'Tester options' && !globalThis.kudzu.front.active.loading);
   await k.page(`chrome.declarativeNetRequest.updateDynamicRules({ addRules: [{ id: 1, action: { type: 'block' }, condition: { urlFilter: '/ad.js' } }] })`);
-  const fetched = async () => { const [own, listed] = await k.page('Promise.all(["/ad.js", "/listed.js"].map(u => fetch(u).then(() => "loaded", () => "stopped")))'); assert.equal(own, listed, 'the list it came with, and the rule it made'); return own; };
-  await k.go(w.at('four'), true); assert.equal(await fetched(), 'stopped');
-  await k.act('reload'); await k.until('who was talked to, without the listeners', () => globalThis.kudzu.front.state().current.ledger.some(r => r.site === 'four.localhost'));
-  await k.act('set', 'filter', 'shield'); await k.act('reload'); await wait(200); await k.at(w.at('four')); assert.equal(await fetched(), 'loaded');
-  await k.act('set', 'filter', 'extensions'); await k.act('reload'); await wait(200); await k.at(w.at('four')); assert.equal(await fetched(), 'stopped');
+  await k.go(w.at('four'), true); assert.deepEqual(await k.page('Promise.all(["/ad.js", "/listed.js", "/"].map(u => fetch(u).then(() => "loaded", () => "stopped")))'), ['stopped', 'stopped', 'loaded']);
+  await k.until('who was talked to', () => globalThis.kudzu.front.state().current.ledger.find(r => r.site === 'four.localhost')?.blocked === 2);
 });
 test('it is not in private windows', async () => {
   await k.act('visit', w.at('one'), true); await k.key('n', 'control', 'shift'); await k.until('the window', () => globalThis.kudzu.front.private);

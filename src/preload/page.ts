@@ -1,6 +1,12 @@
-// Runs in every page, in an isolated world: the page's own scripts cannot see or call any of this. All but `prompt` is for the main frame only.
+// Runs in every page, in an isolated world: the page's own scripts cannot see or call any of this. `prompt`, forms.ts and passkeys.ts are for every frame, the rest for the main one only.
 import { contextBridge, ipcRenderer } from 'electron';
 import { Readability, isProbablyReaderable } from '@mozilla/readability';
+import './chrome.ts';
+import './media.ts';
+import './forms.ts';
+import './passkeys.ts';
+import './reading.ts';
+import { ownWords } from './translating.ts';
 
 const MAIN = process.isMainFrame;
 const BLOCKS = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th,dt,dd,figcaption';
@@ -22,50 +28,14 @@ const visible = (e: Element) => e.getClientRects().length > 0;
 
 if (MAIN) ipcRenderer.on('extract', (_e, reply: string) => {
   let text = '';
-  try { text = readText().slice(0, 400_000); } catch { /* a page that cannot be read is not remembered */ }
+  try { text = ownWords(readText).slice(0, 400_000); } catch { /* a page that cannot be read is not remembered */ }
   ipcRenderer.send(reply, { text, hasPassword: passwords().some(visible) });
-});
-
-// Logins -------------------------------------------------------------------------------------------------------------
-const USERISH = 'input:not([type]),input[type=text],input[type=email],input[type=tel],input[type=username]';
-function usernameFor(pass: HTMLInputElement | null): HTMLInputElement | null {
-  const scope = pass?.form ?? document;
-  const fields = [...scope.querySelectorAll<HTMLInputElement>(USERISH)].filter(visible);
-  const marked = fields.find(f => /username|email/.test(f.autocomplete));
-  if (marked) return marked;
-  if (!pass) return fields.find(f => f.type === 'email' || /user|login|email/i.test(f.name + f.id)) ?? null;
-  return fields.filter(f => f.compareDocumentPosition(pass) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1) ?? null;
-}
-function report() {
-  const pass = passwords().find(p => p.value);
-  const username = usernameFor(pass ?? null)?.value ?? '';
-  if (pass) ipcRenderer.send('login-used', { username, password: pass.value });
-  else if (username) ipcRenderer.send('login-used', { username }); // the first half of a two-step sign-in
-}
-if (MAIN) addEventListener('submit', report, true);
-if (MAIN) addEventListener('keydown', e => { if (e.isTrusted && e.key === 'Enter' && e.target instanceof HTMLInputElement) report(); }, true);
-if (MAIN) addEventListener('click', e => {
-  if (e.isTrusted && (e.target as Element).closest?.('button,[role=button],input[type=submit]')) report();
-}, true);
-
-if (MAIN) ipcRenderer.on('fill', (_e, login: { origin: string; username: string; password: string }) => {
-  if (location.origin !== login.origin) return;
-  const set = (field: HTMLInputElement | null | undefined, value: string) => {
-    if (!field) return;
-    field.focus();
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    field.dispatchEvent(new Event('change', { bubbles: true }));
-  };
-  const pass = passwords().find(visible);
-  set(usernameFor(pass ?? null), login.username);
-  set(pass, login.password);
 });
 
 // Electron has no window.prompt. The page waits while the browser asks. ------------------------------------------------
 contextBridge.executeInMainWorld({
   func: (ask: (text: string, value: string) => string | null) => {
-    const prompt = { prompt(text = '', value = '') { return ask(String(text), String(value)); } }.prompt;
+    const prompt = new Proxy(window.prompt, { apply: (_f, _self, [text = '', value = '']) => ask(String(text), String(value)) });
     Object.defineProperty(window, 'prompt', { value: prompt, writable: true, configurable: true, enumerable: true });
   },
   args: [(text: string, value: string) => ipcRenderer.sendSync('prompt', text, value) as string | null],

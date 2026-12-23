@@ -21,6 +21,8 @@ function skyAt(hour: number): Sky {
   return { top: mix(a.top, b.top, t), low: mix(a.low, b.low, t), far: mix(a.far, b.far, t), mid: mix(a.mid, b.mid, t), field: mix(a.field, b.field, t),
     near: mix(a.near, b.near, t), road: mix(a.road, b.road, t), light: a.light + (b.light - a.light) * t };
 }
+/** In the dark theme the day is an overcast one: a bright noon behind a dark window is a lamp in the face. */
+const dimmed = (s: Sky, by: number): Sky => ({ top: mix(s.top, NIGHT.top, by), low: mix(s.low, NIGHT.low, by), far: mix(s.far, NIGHT.far, by), mid: mix(s.mid, NIGHT.mid, by), field: mix(s.field, NIGHT.field, by), near: mix(s.near, NIGHT.near, by), road: mix(s.road, NIGHT.road, by), light: s.light + (NIGHT.light - s.light) * by });
 export function hash(s: string) { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; }
 export function rng(seed: number) { let a = seed; return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; }; }
 
@@ -121,7 +123,7 @@ export class Garden {
     if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
     const c = cv.getContext('2d')!;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const now = new Date(), hour = now.getHours() + now.getMinutes() / 60, s = skyAt(hour), r = rng(7);
+    const now = new Date(), hour = now.getHours() + now.getMinutes() / 60, open = skyAt(hour), s = matchMedia('(prefers-color-scheme: dark)').matches ? dimmed(open, .5) : open, r = rng(7);
     const wash = c.createLinearGradient(0, 0, 0, H * .62);
     wash.addColorStop(0, css(s.top)); wash.addColorStop(1, css(s.low));
     c.fillStyle = wash; c.fillRect(0, 0, W, H);
@@ -140,7 +142,7 @@ export class Garden {
     for (let x = 0; x < W; x += 9) { c.fillStyle = css(mix(s.mid, s.near, r() * .4)); c.beginPath(); c.ellipse(x, tree(x), 6 + r() * 6, 7 + r() * 13, 0, 0, 7); c.fill(); }
 
     // Three rows of ground, back to front. A site keeps its plot: rows fill in the order the sites were first seen.
-    const depth = [{ y: .7, size: .1, n: 7 }, { y: .8, size: .15, n: 6 }, { y: .93, size: .215, n: 5 }];
+    const wide = Math.max(1, W / H / 1.75), depth = [{ y: .7, size: .1, n: Math.round(7 * wide) }, { y: .8, size: .15, n: Math.round(6 * wide) }, { y: .93, size: .215, n: Math.round(5 * wide) }];
     const slots = depth.flatMap((d, row) => Array.from({ length: d.n }, (_, i) => ({ row, i }))).sort((a, b) => hash(`${a.row}.${a.i}`) - hash(`${b.row}.${b.i}`));
     // More sites than plots: the most visited ones stand, in the order they came.
     const standing = [...this.#sites].sort((a, b) => b.visits - a.visits).slice(0, slots.length).sort((a, b) => a.first - b.first);
@@ -163,8 +165,8 @@ export class Garden {
       for (let i = 0; i < W / 9; i++) { const x = r() * W, y = ground(x) + r() * H * .1, t = 3 + row * 3; c.moveTo(x, y); c.lineTo(x - t * .4, y - t); c.moveTo(x, y); c.lineTo(x + t * .5, y - t * .9); }
       c.stroke();
       for (const p of placed.filter(p => p.row === row).sort((a, b) => a.i - b.i)) {
-        const x = W * ((p.i + .5) / d.n) + (hash(p.site.site) % 100 / 100 - .5) * W / d.n * .28;
-        const size = H * d.size * (.74 + .3 * Math.min(1, Math.log10(1 + p.site.visits) / 2.4));
+        const size = H * d.size * (.74 + .3 * Math.min(1, Math.log10(1 + p.site.visits) / 2.4)), rim = size * .7;
+        const x = Math.max(rim, Math.min(W - rim, W * ((p.i + .5) / d.n) + (hash(p.site.site) % 100 / 100 - .5) * W / d.n * .28));
         this.#plot(c, p.site, x, ground(x) + H * .012, size, s, grown, row, kinds.get(p.site.site)!);
       }
     });

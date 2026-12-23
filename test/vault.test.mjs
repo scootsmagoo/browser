@@ -14,12 +14,14 @@ const signIn = async (site, pass) => {
   await k.page(`u.value='robin'; p.value=${JSON.stringify(pass)}`);
   await k.click('#go'); await k.at(w.at(site, '/done'));
 };
+/** The offer comes once the page has been looked at: a site that asks again has refused. */
+const offered = () => k.until('the offer', () => globalThis.kudzu.front.state().current.offer);
 
 test('signing in offers to keep the site; saying yes keeps the login that was just made', async () => {
   await signIn('shop', 's3cret,"x"');
-  const c = (await k.state()).current;
-  assert.deepEqual(c.offer, { username: 'robin', update: false, via: null }); assert.equal(c.kept, false);
-  assert.match(await k.ui('document.getElementById("notice").innerText'), /Keep shop\.localhost\?/);
+  const { username, update, via, host } = await offered(), c = (await k.state()).current;
+  assert.deepEqual({ username, update, via, host }, { username: 'robin', update: false, via: null, host: new URL(w.at('shop')).host }); assert.equal(c.kept, false);
+  await k.says('notice', /Keep shop\.localhost\?/);
   await k.act('offer', true);
   assert.equal((await k.state()).current.kept, true);
   await k.go(w.at('shop', '/me'), true);
@@ -27,7 +29,7 @@ test('signing in offers to keep the site; saying yes keeps the login that was ju
 });
 test('saying no saves nothing and the site forgets', async () => {
   await signIn('news', 'pw');
-  await k.act('offer', false);
+  await offered(); await k.act('offer', false);
   await k.act('close'); await wait(900);
   assert.equal(await k.run(() => globalThis.kudzu.vault.list().filter(l => l.origin.includes('news')).length), 0);
   await k.go(w.at('news', '/me'), true);
@@ -46,12 +48,12 @@ test('a saved login is filled in only when asked, and only at its own origin', a
   assert.equal(await k.page('p.value'), '');
 });
 test('the same password is not offered again; a new one is offered as an update', async () => {
-  await signIn('shop', 's3cret,"x"');
+  await signIn('shop', 's3cret,"x"'); await wait(500);
   assert.equal((await k.state()).current.offer, null);
   await signIn('shop', 'newer');
-  assert.deepEqual((await k.state()).current.offer, { username: 'robin', update: true, via: null });
+  const { username, update } = await offered(); assert.deepEqual({ username, update }, { username: 'robin', update: true });
   await k.act('offer', true);
-  assert.equal(await k.run(() => { const v = globalThis.kudzu.vault; return v.get(v.list()[0].id).password; }), 'newer');
+  assert.equal(await k.run(async () => { const v = globalThis.kudzu.vault; return (await v.get(v.list()[0].id)).password; }), 'newer');
 });
 test('a sign-in pop-up can talk back to the page that opened it', async () => {
   await k.go(w.at('app', '/oauth'), true);
@@ -66,7 +68,7 @@ test('Chrome\'s CSV comes in, quotes and all', async () => {
   const csv = 'name,url,username,password,note\r\nx,https://a.example/login,me,"p,""q""\nr",\r\ny,android://zz@app/,me,no,\r\nz,https://b.example/,,only,"a\nnote"\r\n';
   const got = await k.run((_e, t) => globalThis.kudzu.vault.importCsv(t), csv);
   assert.deepEqual(got, ['https://a.example', 'https://b.example']);
-  assert.equal(await k.run(() => globalThis.kudzu.vault.match('https://a.example', 'me').password), 'p,"q"\nr');
+  assert.equal(await k.run(async () => (await globalThis.kudzu.vault.match('https://a.example', 'me')).password), 'p,"q"\nr');
 });
 test('signing in through another site offers to keep the first one', async () => {
   await k.go(w.at('club', '/me'), true);
@@ -78,5 +80,5 @@ test('the passwords page shows, copies and deletes', async () => {
   await k.ui('[...document.querySelectorAll(".login")].find(r => r.innerText.includes("shop")).id = "shop"');
   assert.doesNotMatch(await k.ui('document.getElementById("ground").innerText'), /newer/);
   await k.press('#shop > button:nth-of-type(2)'); await k.until('it', () => globalThis.kudzu.front.ui.webContents.executeJavaScript('document.querySelector("#shop code").textContent === "newer"'));
-  await k.press('#shop .danger'); await k.press('#shop .danger'); await k.until('it to go', () => globalThis.kudzu.vault.list().length === 2);
+  await k.press('#shop > button:last-of-type'); await k.press('.edit .danger'); await k.press('.edit .danger'); await k.until('it to go', () => globalThis.kudzu.vault.list().length === 2);
 });

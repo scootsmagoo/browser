@@ -18,61 +18,93 @@ export class Menus {
   last: Item[] = [];
   constructor(k: Kudzu) { this.k = k; }
   #show(items: Item[], win: Win) {
-    this.last = items;
-    if (!process.env.KUDZU_TEST) Menu.buildFromTemplate(items).popup({ window: win.base });
+    this.last = items = this.k.face.commands.shown(items);
+    if (process.env.KUDZU_TEST) return;
+    win.menuOpen = true;
+    Menu.buildFromTemplate(items).popup({ window: win.base, callback: () => { win.menuOpen = false; win.tell('menu-gone', null); } });
   }
-  field(win: Win) { this.#show([{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }], win); }
+  field(win: Win) {
+    const list = (more: Item[]) => this.#show([{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, ...more, { role: 'selectAll' }], win);
+    if (win.overlay === 'omni') void this.k.face.omni.pasteItem(win).then(list); else list([]);
+  }
+  /** The address, while it is not being typed in. */
+  async address(win: Win) {
+    const tab = win.active, web = !!tab && isWeb(tab.url) && !tab.inner;
+    this.#show([{ label: 'Copy address', enabled: web, click: () => clipboard.writeText(tab!.url) }, ...await this.k.face.omni.pasteItem(win), LINE,
+      ...(web ? [{ label: 'Search this site from here…', click: () => void this.k.face.omni.addFromSite(win) }] : []), { label: 'Search words…', click: () => this.k.inner(win, 'settings') }], win);
+  }
 
   main(win: Win) {
     const { k } = this, tab = win.active, page = !!tab?.wc && !tab.inner;
+    const news = k.updates.news();
     this.#show([
+      ...(news ? [{ label: news + '…', click: () => k.updates.tell() }, LINE] : []),
       { label: 'New tab', ...key('Ctrl+T'), click: () => win.add() }, { label: 'New window', ...key('Ctrl+N'), click: () => k.openWindow({}) },
-      { label: 'New private window', ...key('Ctrl+Shift+N'), click: () => k.openWindow({ private: true }) }, { label: 'Reopen closed tab', ...key('Ctrl+Shift+T'), enabled: k.closed.length > 0, click: () => k.reopen() }, LINE,
+      { label: 'New private window', ...key('Ctrl+Shift+N'), click: () => k.openWindow({ private: true }) }, { label: 'Reopen closed tab', ...key('Ctrl+Shift+T'), enabled: k.closed.length > 0, click: () => k.reopen() },
+      ...(k.closed.length && !win.private ? [this.#closed()] : []), LINE,
       { label: 'History', ...key('Ctrl+H'), click: () => k.inner(win, 'history') }, { label: 'Downloads', ...key('Ctrl+J'), click: () => k.inner(win, 'downloads') },
       { label: 'Bookmarks', submenu: [{ label: 'Bookmark this page', ...key('Ctrl+D'), enabled: page, click: () => k.star(win) }, { label: 'Bookmark all tabs', click: () => k.starAll(win) },
         { label: 'Bookmarks bar', type: 'checkbox', checked: k.store.settings.bookmarksBar, ...key('Ctrl+Shift+B'), click: () => k.set('bookmarksBar', !k.store.settings.bookmarksBar) },
         { label: 'All bookmarks', ...key('Ctrl+Shift+O'), click: () => k.inner(win, 'bookmarks') }] },
+      { label: 'Reading list', click: () => k.inner(win, 'reading') },
       { label: 'Passwords', click: () => k.inner(win, 'passwords') }, { label: 'Extensions', click: () => k.inner(win, 'extensions') }, { label: 'Clear browsing data…', ...key('Ctrl+Shift+Delete'), click: () => win.setOverlay('clear') }, LINE,
       { label: `Zoom (${tab?.wc ? Math.round(tab.wc.getZoomFactor() * 100) : 100}%)`, submenu: [{ label: 'In', ...key('Ctrl+Plus'), click: () => win.zoom(1) }, { label: 'Out', ...key('Ctrl+-'), click: () => win.zoom(-1) }, { label: 'Reset', ...key('Ctrl+0'), click: () => win.zoom(0) }] },
-      { label: 'Find on this page', ...key('Ctrl+F'), enabled: page, click: () => win.shortcut({ type: 'keyDown', key: 'f', control: true } as Electron.Input) },
-      { label: 'Print…', ...key('Ctrl+P'), enabled: page, click: () => tab?.wc?.print({}, () => {}) }, { label: 'Save page as…', ...key('Ctrl+S'), enabled: page, click: () => tab && void k.savePage(tab) },
+      { label: 'Find on this page', ...key('Ctrl+F'), enabled: page, click: () => win.shortcut({ type: 'keyDown', key: 'f', control: true } as Electron.Input, true) },
+      { label: 'Print…', ...key('Ctrl+P'), enabled: page, click: () => tab?.face?.print({}, () => {}) }, { label: 'Save page as…', ...key('Ctrl+S'), enabled: page, click: () => tab && void k.savePage(tab) },
+      ...k.page.menu(win),
       { label: 'Full screen', ...key('F11'), click: () => win.base.setFullScreen(!win.base.isFullScreen()) }, { label: win.sideShown ? 'Hide tabs' : 'Show tabs', ...key('Ctrl+Shift+S'), click: () => win.toggleSide() },
       { label: 'More', submenu: [...(page && !win.private && tab!.trail === null ? [{ label: 'Start a trail from this tab', click: () => tab!.track() }, LINE] : []),
         { label: 'View source', ...key('Ctrl+U'), enabled: page, click: () => tab && win.open('view-source:' + tab.url, { opener: tab }) }, { label: 'Developer tools', ...key('F12'), enabled: page, click: () => tab?.wc?.toggleDevTools() },
+        { label: 'Task manager', ...key('Shift+Escape'), click: () => k.inner(win, 'tasks') }, { label: 'What sites may do', click: () => k.inner(win, 'sites') }, { label: 'Keyboard shortcuts', click: () => k.inner(win, 'shortcuts') },
         { label: 'Save page as PDF…', enabled: page, click: () => tab && void k.savePdf(tab) }] }, LINE,
       { label: 'Settings', ...key('Ctrl+,'), click: () => k.inner(win, 'settings') }, { label: 'Quit', ...key('Ctrl+Q'), click: () => k.quit() },
     ], win);
   }
 
+  #closed(): Item {
+    const { closedTabs } = this.k;
+    return { label: 'Recently closed', submenu: closedTabs.list().slice(0, 15).map(c => ({ label: c.tabs ? `${c.tabs} tab${c.tabs > 1 ? 's' : ''}: ${short(c.title)}` : short(c.title), click: () => closedTabs.reopen(c.id) })) };
+  }
+  /** On a tab, or on all that are chosen when it is one of them. */
   tab(tab: Tab) {
-    const { k } = this, win = tab.win, at = win.order().indexOf(tab), below = win.order().slice(at + 1).filter(t => !t.pinned), others = win.tabs.filter(t => t !== tab && !t.pinned);
+    const { k } = this, win = tab.win, tabs = win.picked(tab), many = tabs.length > 1, n = many ? ` ${tabs.length} tabs` : '', order = win.order(), below = order.slice(order.indexOf(tabs.at(-1)!) + 1).filter(t => !t.pinned), others = win.tabs.filter(t => !tabs.includes(t) && !t.pinned);
+    const { active } = win, beside = win.half(tab), awake = tabs.filter(t => t.awake && !win.shows(t)), web = tabs.filter(t => isWeb(t.url)), pinned = tabs.every(t => t.pinned), muted = tabs.every(t => t.muted), groups = new Set(tabs.map(t => t.group));
+    const rest = win.tabs.some(t => !tabs.includes(t) && !tabs.includes(win.half(t)!));
     this.#show([
-      { label: 'New tab below', click: () => win.add({ index: win.tabs.indexOf(tab) + 1 }) }, { label: 'Reload', click: () => tab.reload() }, { label: 'Duplicate', enabled: !!tab.entries.length, click: () => k.duplicate(tab) },
-      { label: tab.pinned ? 'Unpin' : 'Pin', click: () => win.move(tab, null, null, !tab.pinned) }, { label: tab.muted ? 'Unmute' : 'Mute', click: () => tab.mute(!tab.muted) },
-      { label: 'Put to sleep', enabled: tab.awake && tab !== win.active, click: () => tab.sleep() }, LINE,
-      { label: 'Group', submenu: [{ label: 'New group', click: () => win.group(tab, -1) }, ...win.groups.map(g => ({ label: g.name || `${g.colour[0].toUpperCase() + g.colour.slice(1)} group`, type: 'radio' as const, checked: g.id === tab.group, click: () => win.group(tab, g.id) })),
-        ...(tab.group !== null ? [LINE, { label: 'Take out of the group', click: () => win.group(tab, null) }] : [])] },
-      { label: 'Move to', submenu: [{ label: 'New window', enabled: win.tabs.length > 1, click: () => k.openWindow({ private: win.private, empty: true }).take(tab) },
-        ...[...k.windows].filter(w => w !== win && w.private === win.private && !w.popup).map(w => ({ label: short(w.active?.label() ?? 'Window'), click: () => w.take(tab) }))] },
-      ...(win.private || !tab.entries.length ? [] : [tab.trail === null ? { label: 'Start a trail', click: () => tab.track() } : { label: 'Take off the trail', click: () => tab.untrack() }]),
-      { label: 'Bookmark', enabled: isWeb(tab.url), click: () => k.star(win, tab) }, { label: 'Copy address', enabled: isWeb(tab.url), click: () => clipboard.writeText(tab.url) }, LINE,
-      { label: 'Close', click: () => tab.close() }, { label: 'Close the others', enabled: others.length > 0, click: () => others.forEach(t => t.close()) }, { label: 'Close those below', enabled: below.length > 0, click: () => below.forEach(t => t.close()) },
+      { label: 'New tab below', click: () => { const t = win.add({ index: win.tabs.indexOf(tab) + 1 }); if (tab.group !== null) win.group(t, tab.group); } }, { label: 'Reload' + n, click: () => tabs.forEach(t => t.reload()) }, { label: 'Duplicate' + n, enabled: tabs.some(t => t.entries.length), click: () => tabs.forEach(t => { if (t.entries.length) k.duplicate(t); }) },
+      { label: (pinned ? 'Unpin' : 'Pin') + n, click: () => win.move(tabs, pinned ? win.tabs.find(t => !t.pinned) ?? null : null, null, !pinned) }, { label: (muted ? 'Unmute' : 'Mute') + n, click: () => tabs.forEach(t => t.mute(!muted)) },
+      { label: many ? `Put${n} to sleep` : 'Put to sleep', enabled: awake.length > 0, click: () => awake.forEach(t => t.sleep()) }, LINE,
+      ...(win.popup ? [] : many ? tabs.length === 2 && win.half(tabs[0]) !== tabs[1] ? [{ label: 'Show the two side by side', click: () => { win.join(tabs[0], tabs[1]); win.show(tabs[0]); } }] : []
+        : beside ? [{ label: 'Side by side', submenu: this.#sides(win, tab) }] : tab === active ? [{ label: 'New tab beside this one', ...key('Alt+Shift+N'), click: () => win.openBeside(tab) }] : [{ label: 'Open beside this page', enabled: !!active, click: () => win.join(active!, tab) }]),
+      { label: many ? `Group${n}` : 'Group', submenu: [{ label: 'New group', click: () => win.nameGroup(win.group(tabs, -1)!) }, ...win.groups.map(g => ({ label: g.name || `${g.colour[0].toUpperCase() + g.colour.slice(1)} group`, type: 'radio' as const, checked: groups.size === 1 && groups.has(g.id), click: () => win.group(tabs, g.id) })),
+        ...(tabs.some(t => t.group !== null) ? [LINE, { label: 'Take out of the group', click: () => win.group(tabs, null) }] : [])] },
+      { label: many ? `Move${n} to` : 'Move to', submenu: [{ label: 'New window', enabled: rest, click: () => k.openWindow({ private: win.private, empty: true }).take(tabs) },
+        ...[...k.windows].filter(w => w !== win && w.private === win.private && !w.popup).map(w => ({ label: short(w.active?.label() ?? 'Window'), click: () => w.take(tabs) }))] },
+      ...(many || win.private || !tab.entries.length ? [] : [tab.trail === null ? { label: 'Start a trail', click: () => tab.track() } : { label: 'Take off the trail', click: () => tab.untrack() }]),
+      { label: many ? `Bookmark${n}` : 'Bookmark', enabled: web.length > 0, click: () => many ? k.starAll(win, web) : k.star(win, tab) }, { label: many ? 'Copy addresses' : 'Copy address', enabled: web.length > 0, click: () => clipboard.writeText(web.map(t => t.url).join('\n')) }, LINE,
+      { label: 'Close' + n, click: () => win.closeTabs(tabs) }, { label: 'Close the others', enabled: others.length > 0, click: () => win.closeTabs(others) }, { label: 'Close those below', enabled: below.length > 0, click: () => win.closeTabs(below) },
       { label: 'Reopen closed tab', enabled: k.closed.length > 0, click: () => k.reopen() },
     ], win);
   }
+  #sides(win: Win, tab: Tab): Item[] {
+    const p = win.pair(tab)!;
+    return [{ label: 'Swap the sides', click: () => { win.join(p.right, p.left, 'right'); } }, { label: 'Same width', click: () => { p.share = 0.5; win.layout(); win.saveSoon(); win.push(); } }, { label: 'Show one at a time', click: () => win.part(tab) }, LINE,
+      { label: 'Close the left one', click: () => win.closeTabs([p.left]) }, { label: 'Close the right one', click: () => win.closeTabs([p.right]) }];
+  }
+  split(win: Win) { if (win.pair(win.active)) this.#show(this.#sides(win, win.active!), win); }
   group(win: Win, id: number) {
-    const g = win.groups.find(g => g.id === id), tabs = win.tabs.filter(t => t.group === id);
+    const { k } = this, g = win.groups.find(g => g.id === id), tabs = win.tabs.filter(t => t.group === id);
     if (!g) return;
     this.#show([
-      { label: 'Rename…', click: () => void win.askFor({ title: 'Name this group', text: '', ok: 'Rename', fields: [{ name: 'name', label: 'Name', value: g.name }] }).then(v => { if (v) { g.name = v.name.trim(); win.saveSoon(); win.push(); } }) },
+      { label: 'Rename…', click: () => win.nameGroup(id) },
       { label: 'Colour', submenu: COLOURS.map(c => ({ label: c[0].toUpperCase() + c.slice(1), type: 'radio' as const, checked: g.colour === c, click: () => { g.colour = c; win.saveSoon(); win.push(); } })) },
-      { label: 'New tab in the group', click: () => win.group(win.add(), id) }, LINE, { label: 'Ungroup', click: () => tabs.forEach(t => win.group(t, null)) }, { label: 'Close the group', click: () => tabs.forEach(t => t.close()) },
+      { label: 'New tab in the group', click: () => win.group(win.add(), id) }, LINE, { label: 'Ungroup', click: () => win.group(tabs, null) }, { label: 'Move to a new window', enabled: tabs.length < win.tabs.length, click: () => k.openWindow({ private: win.private, empty: true }).take(tabs) }, { label: 'Close the group', click: () => win.closeTabs(tabs) },
     ], win);
   }
   /** A folder on the bookmarks bar, folded out. */
-  folder(win: Win, id: number) {
+  folder(win: Win, id: number, only?: number[]) {
     const all = this.k.store.bookmarks(), items = (parent: number): Item[] => {
-      const inside = all.filter(b => b.parent === parent);
+      const inside = all.filter(b => b.parent === parent && (parent !== id || !only || only.includes(b.id)));
       return inside.length ? inside.map(b => b.url ? { label: short(b.title), click: (_i, _w, e) => { win.visit(b.url!, !!(e?.ctrlKey || e?.metaKey)); } } : { label: short(b.title), submenu: items(b.id) }) : [{ label: 'Empty', enabled: false }];
     };
     this.#show(items(id), win);
@@ -90,14 +122,16 @@ export class Menus {
   }
 
   page(tab: Tab, p: Electron.ContextMenuParams) {
-    const { k } = this, win = tab.win, wc = tab.wc, items: Item[] = [];
+    const { k } = this, win = tab.win, wc = tab.face, items: Item[] = [];
     if (!wc) return;
     const { settings } = k.store, engine = settings.engine === 'custom' ? 'your search engine' : ENGINES[settings.engine]?.name;
     if (p.misspelledWord) items.push(...p.dictionarySuggestions.slice(0, 5).map(s => ({ label: s, click: () => wc.replaceMisspelling(s) })), { label: 'Add to dictionary', click: () => { wc.session.addWordToSpellCheckerDictionary(p.misspelledWord); } }, LINE);
     if (isWeb(p.linkURL)) items.push(
       { label: 'Open link in a new tab', click: () => { win.open(p.linkURL, { opener: tab, show: false }); } }, { label: 'Open link in a new window', click: () => { k.openWindow({ url: p.linkURL, private: win.private }); } },
+      ...(win.popup ? [] : [{ label: 'Open link beside this page', click: () => win.openBeside(win.active === tab ? tab : win.active ?? tab, p.linkURL) }, ...(win.peek ? [] : [{ label: 'Peek at link', click: () => win.peekAt(p.linkURL, tab) }])]),
       { label: 'Open link in a private window', click: () => { k.openWindow({ url: p.linkURL, private: true }); } }, LINE,
       { label: 'Save link as…', click: () => { k.downloads.askFor(p.linkURL); wc.downloadURL(p.linkURL); } }, { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) }, LINE);
+    if (isWeb(p.linkURL) && !win.private) items.splice(-1, 0, { label: 'Read link later', click: () => k.face.later(p.linkURL, p.linkText, win) });
     else if (/^(mailto|tel):/.test(p.linkURL)) items.push({ label: 'Copy address', click: () => clipboard.writeText(p.linkURL.replace(/^\w+:/, '')) }, LINE);
     if (p.mediaType === 'image') items.push(
       { label: 'Open image in a new tab', enabled: isWeb(p.srcURL), click: () => { win.open(p.srcURL, { opener: tab }); } }, { label: 'Save image as…', click: () => { k.downloads.askFor(p.srcURL); wc.downloadURL(p.srcURL); } },
@@ -110,13 +144,14 @@ export class Menus {
     }
     const text = p.selectionText.trim();
     if (p.formControlType === 'input-password' && !win.private) items.push({ label: 'Suggest a strong password', click: () => { const word = strongPassword(); void wc.insertText(word); k.copySecret(word); } }, LINE);
+    items.push(...k.face.omni.fieldItems(tab, p));
     if (p.isEditable) items.push({ role: 'undo' }, { role: 'redo' }, LINE, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle', label: 'Paste as plain text' }, { role: 'selectAll' }, LINE);
     else if (text) items.push({ role: 'copy' }, { label: `Search ${engine} for “${short(text)}”`, click: () => { win.open(searchUrl(text.slice(0, 500), settings), { opener: tab }); } }, { label: 'Print…', click: () => wc.print({}, () => {}) }, LINE);
     if (!p.linkURL && p.mediaType === 'none' && !p.isEditable && !text) items.push(
       { label: 'Back', ...key('Alt+Left'), enabled: tab.canBack, click: () => tab.step(-1) }, { label: 'Forward', ...key('Alt+Right'), enabled: tab.canForward, click: () => tab.step(1) }, { label: 'Reload', ...key('Ctrl+R'), click: () => tab.reload() }, LINE,
       { label: 'Save page as…', ...key('Ctrl+S'), click: () => void k.savePage(tab) }, { label: 'Print…', ...key('Ctrl+P'), click: () => wc.print({}, () => {}) },
-      ...(win.private || tab.copy ? [] : [{ label: 'Remember this page now', click: () => { void k.memory.remember(tab); } }]), LINE);
-    if (tab.pointed && !tab.copy && !win.private) { const selector = tab.pointed; items.push({ label: 'Remove this for good', click: () => { void k.removeForGood(tab, selector); } }); }
+      ...(win.private || tab.copy ? [] : [{ label: 'Read later', click: () => k.face.later(tab.url, tab.title, win) }, { label: 'Remember this page now', click: () => { void k.memory.remember(tab); } }]), ...(tab === win.active && !tab.copy ? k.page.menu(win).slice(0, 2) : []), LINE);
+    if (tab.pointed && !tab.page.reader && !tab.copy && !win.private) { const selector = tab.pointed; items.push({ label: 'Remove this for good', click: () => { void k.removeForGood(tab, selector); } }); }
     const extra = !win.private && !tab.copy ? k.extensions?.contextMenuItems(wc, p) ?? [] : [];
     if (extra.length) items.push(LINE, ...extra as unknown as Item[]);
     items.push(LINE, { label: 'View page source', ...key('Ctrl+U'), click: () => { win.open('view-source:' + tab.url, { opener: tab }); } }, { label: 'Inspect', click: () => wc.inspectElement(p.x, p.y) });

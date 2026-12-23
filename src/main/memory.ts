@@ -1,13 +1,20 @@
-import { ipcMain } from 'electron';
+import { ipcMain, type WebContents } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { PageRow, Store } from './store.ts';
 import type { Tab } from './tab.ts';
 import { isWeb } from '../shared/site.ts';
 import { passageDiff } from '../shared/diff.ts';
+
+/** The page as one file. Not through `savePage`, which first cuts off whatever the page is still fetching: an answer being written, the next part of a video. */
+async function snapshot(wc: WebContents): Promise<string> {
+  const mine = !wc.debugger.isAttached();
+  if (mine) wc.debugger.attach();
+  try { return (await wc.debugger.sendCommand('Page.captureSnapshot', { format: 'mhtml' })).data; } finally { if (mine && !wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach(); }
+}
 
 const bare = (url: string) => url.replace(/#.*$/, '');
 
@@ -51,8 +58,8 @@ export class Memory {
     tab.win.push();
     try {
       await mkdir(this.dir, { recursive: true });
-      await wc.savePage(this.file(id), 'MHTML');
-      if ((await stat(this.file(id))).size > 40e6) await rm(this.file(id));
+      const copy = await snapshot(wc);
+      if (copy.length <= 40e6) await writeFile(this.file(id), copy);
     } catch { /* the text is kept even when the copy fails */ }
     return id;
   }

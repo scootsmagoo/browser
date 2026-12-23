@@ -29,5 +29,6 @@ let out = '';
 sock.on('data', d => out += d);
 sock.on('end', () => {
   const { lines, error } = JSON.parse(out);
-  if (error) { console.error(error); process.exitCode = 1; } else if (lines.length) console.log(lines.join('\n'));
+  if (error) console.error(error); else if (lines.length) console.log(lines.join('\n'));
+  process.exit(error ? 1 : 0);
 });

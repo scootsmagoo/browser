@@ -42,7 +42,7 @@ export async function start(profile = folder(), env = {}) {
   ]);
   const app = await _electron.launch({ colorScheme: null, executablePath: electron, args: [join(out, 'main.mjs'), '--no-sandbox', '--ozone-platform=headless', '--password-store=basic', '--ozone-override-screen-size=1440,900', `--user-data-dir=${profile}`], env: { ...process.env, ...env } });
   const errors = []; app.process().stderr.on('data', d => errors.push(String(d)));
-  const run = (fn, arg) => app.evaluate(fn, arg);
+  const run = (fn, arg) => app.evaluate((electron, { code, arg }) => new Promise((ok, no) => setImmediate(async () => { try { ok(await (0, eval)(`(${code})`)(electron, arg)); } catch (e) { no(e); } })), { code: String(fn), arg }); // see harness.mjs
   const until = async (what, fn, ms = 8000) => { const end = Date.now() + ms; for (;;) { let bad; const v = await fn().catch(e => { bad = e; }); if (v) return v; if (Date.now() > end) throw new Error(`waited for ${what}${bad ? `: ${bad.message}` : ''}\n${errors.join('').slice(-1500)}`); await wait(50); } };
   const end = async (keep = false) => { tools?.close(); await app.close().catch(() => {}); rmSync(out, { recursive: true, force: true }); if (!keep) rmSync(profile, { recursive: true, force: true }); };
   let tools;

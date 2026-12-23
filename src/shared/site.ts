@@ -15,6 +15,16 @@ export const hostName = (url: string) => { const { host } = new URL(url); return
 /** Names of this machine and the network it is on: nothing vouches for them, so https is not expected. */
 export const LOCAL = /^(localhost|.*\.localhost|[\d.]+|\[.*\]|[^.]+|.*\.(local|lan|internal|test|home\.arpa))$/i;
 
+/** An address on this computer or on a private network. */
+export function isOwnNetwork(url: string) {
+  if (!/^(https?|wss?):/.test(url) || !URL.canParse(url)) return false;
+  const host = new URL(url).hostname;
+  return /^(localhost|.*\.localhost|127\.[\d.]+|0\.0\.0\.0|10\.[\d.]+|192\.168\.[\d.]+|172\.(1[6-9]|2\d|3[01])\.[\d.]+|169\.254\.[\d.]+|\[(::1?|::ffff:(7f|a|c0a8|ac1[0-9a-f]|a9fe).*|f[cd].*|fe[89ab].*)\]|[^.:]+|.*\.(local|lan|internal|home\.arpa))$/i.test(host);
+}
+
+/** Chromium says what browser it is only to addresses that are safe to say it to. */
+export const takesHints = (url: string) => /^https:|^http:\/\/(localhost|127\.0\.0\.1|[^/:]+\.localhost)[:/]/.test(url);
+
 /** A public suffix there is, or a name used on local networks: "node.js" is a search. */
 const known = (host: string) => /\.(local|lan|internal|test|home\.arpa)$/i.test(host) || (p => p.isIcann || p.isPrivate)(parse(host, { allowPrivateDomains: true }));
 

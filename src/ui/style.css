@@ -4,13 +4,14 @@
 :root {
   color-scheme: light dark;
   --ground: light-dark(#c9d6cf, #17211f); --raised: light-dark(#dde6df, #22302c); --lift: light-dark(#f1f5f1, #30423c);
-  --ink: light-dark(#1b3029, #dce7dc); --soft: light-dark(#476057, #9db3a7); --line: light-dark(#a9bcb2, #35473f);
-  --leaf: light-dark(#3d7038, #8fbe6c); --bloom: light-dark(#84348a, #d796d6); --clay: light-dark(#9c3f22, #ec9674); --on: light-dark(#fff, #17211f);
-  --gold: light-dark(#8a6510, #e0bd5c); --creek: light-dark(#1f6480, #7fbdd6); --slate: light-dark(#55625e, #a5b2ae);
+  --ink: light-dark(#1b3029, #dce7dc); --soft: light-dark(#3e554c, #9db3a7); --line: light-dark(#a9bcb2, #35473f);
+  --edge: light-dark(#647b70, #6f877c); /* what a control is told apart by: 3 to 1 on the ground */
+  --leaf: light-dark(#33632f, #8fbe6c); --bloom: light-dark(#84348a, #d796d6); --clay: light-dark(#93391d, #ec9674); --on: light-dark(#fff, #17211f);
+  --gold: light-dark(#70510a, #e0bd5c); --creek: light-dark(#1a5a74, #7fbdd6); --slate: light-dark(#4b5753, #a5b2ae);
   font: 14px/1.4 Overpass, sans-serif; color: var(--ink);
 }
 /* Private windows are the same place at dusk, whatever the theme. */
-:root[data-private=true] { color-scheme: dark; --ground: #241c2b; --raised: #32283b; --lift: #463852; --ink: #ece3ef; --soft: #b7a6bf; --line: #4c3f58; --on: #241c2b; }
+:root[data-private=true] { color-scheme: dark; --ground: #241c2b; --raised: #32283b; --lift: #463852; --ink: #ece3ef; --soft: #b7a6bf; --line: #4c3f58; --edge: #8a7799; --on: #241c2b; }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
 html { background: transparent; }
@@ -28,10 +29,10 @@ b { font-weight: 600; } small, .fine { font-size: 12.5px; color: var(--soft); }
 .icon { flex: none; width: 17px; height: 17px; display: grid; place-items: center; }
 .ib { position: relative; width: 32px; height: 32px; padding: 0; flex: none; display: grid; place-items: center; } .ib[aria-expanded=true] { background: var(--lift); }
 .ib i { position: absolute; right: 0; bottom: 0; min-width: 15px; padding: 2px 3px 0; border-radius: 5px; font: 650 10px/11px Overpass, sans-serif; text-align: center; background: var(--clay); color: var(--on); }
-input:is([type=text], [type=password], [type=search]), select { background: var(--lift); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px 4px; user-select: text; min-width: 0; }
+input:is([type=text], [type=password], [type=search]), select { background: var(--lift); border: 1px solid var(--edge); border-radius: 7px; padding: 6px 10px 4px; user-select: text; min-width: 0; }
 button.main { background: var(--bloom); color: var(--on); font-weight: 650; } button.main:not(:disabled):hover { background: color-mix(in oklab, var(--bloom), var(--ink) 18%); }
 button.danger { color: var(--clay); }
-.switch { appearance: none; flex: none; width: 34px; height: 20px; border-radius: 10px; background: var(--line); position: relative; transition: background .12s; } .switch::after { content: ''; position: absolute; inset: 3px auto 3px 3px; width: 14px; border-radius: 7px; background: var(--lift); transition: left .12s; }
+.switch { appearance: none; flex: none; width: 34px; height: 20px; border-radius: 10px; background: var(--edge); position: relative; transition: background .12s; } .switch::after { content: ''; position: absolute; inset: 3px auto 3px 3px; width: 14px; border-radius: 7px; background: var(--lift); transition: left .12s; }
 .switch:checked { background: var(--leaf); } .switch:checked::after { left: 17px; background: var(--on); }
 
 /* Tabs */
@@ -108,3 +109,4 @@ th:first-child, td:first-child { text-align: left; padding-left: 0; overflow-wra
 .welcome p { margin-top: 16px; background: var(--raised); border-radius: 10px; padding: 12px 18px 9px; text-align: left; }
 .lost { position: absolute; top: 20%; left: 12%; max-width: min(520px, 80%); display: grid; gap: 12px; justify-items: start; user-select: text; } .lost h1 { font-size: 25px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+.ib.news { position: relative; } .ib.news::after { content: ''; position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--clay); }

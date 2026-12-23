@@ -123,6 +123,8 @@ test('a page sees the screen only when something was chosen for it', async () =>
   await k.go(w.at('files', '/a'), true);
   await k.run(({ dialog, desktopCapturer }) => { desktopCapturer.getSources = async () => [{ id: 'screen:0:0', name: 'Whole screen' }, { id: 'window:1:0', name: 'Letters' }]; dialog.showMessageBox = async (_w, o) => { globalThis.shown = o.buttons; return { response: o.cancelId }; }; });
   await k.page('document.body.textContent = "x"'); await k.mouse('page', { x: 50, y: 50 });
-  assert.equal(await k.page('navigator.mediaDevices.getDisplayMedia({ video: true }).then(() => "seen", e => e.name)'), 'NotAllowedError');
+  const ask = async yes => { await k.page('window.got = null; navigator.mediaDevices.getDisplayMedia({ video: true }).then(() => { got = "seen"; }, e => { got = e.name; }); 0'); await k.until('the question', () => /see your screen/.test(globalThis.kudzu.front.active.asks[0]?.text)); await k.act('answer', yes); return k.until('an answer', () => globalThis.kudzu.front.active.wc.executeJavaScript('got')); };
+  assert.equal(await ask(false), 'NotAllowedError'); assert.equal(await k.run(() => globalThis.shown), undefined);
+  assert.match(await ask(true), /Error/);
   assert.deepEqual(await k.run(() => globalThis.shown), ['Whole screen', 'Letters', 'Nothing']);
 });

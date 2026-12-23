@@ -1,6 +1,6 @@
 import { app, dialog, shell, type BaseWindow, type DownloadItem, type Session } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import type { Store } from './store.ts';
 import type { DownloadInfo } from '../shared/types.ts';
 
@@ -23,11 +23,14 @@ export class Downloads {
   folder() { return this.store.settings.downloads || app.getPath('downloads'); }
   /** The next download of this address asks where to go, whatever the setting ("Save link as"). */
   askFor(url: string) { this.#askNext.add(url); }
+  /** Where in the folder the next download of an address goes: what an extension called it. */
+  nameNext = new Map<string, string>();
 
   watch(session: Session, secret: boolean) {
     session.on('will-download', (_e, item, wc) => {
       if (wc && !wc.isDestroyed()) this.started(wc.id);
-      const folder = this.folder(), url = item.getURL(), name = basename(item.getFilename()) || 'download';
+      const first = item.getURLChain()[0] ?? item.getURL(), own = secret ? '' : this.nameNext.get(first) ?? ''; if (own) this.nameNext.delete(first);
+      const folder = join(this.folder(), dirname(own)), url = item.getURL(), name = basename(own || item.getFilename()) || 'download';
       try { mkdirSync(folder, { recursive: true }); } catch { /* then saving fails and says so */ }
       let path = join(folder, name);
       for (let i = 1; existsSync(path) || [...this.#live.values()].some(l => l.row.path === path); i++) path = join(folder, `${basename(name, extname(name))} (${i})${extname(name)}`);

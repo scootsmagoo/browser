@@ -100,7 +100,7 @@ test('a bad certificate stops the page, and going on is your own doing', async (
   await k.act('visit', 'https://bad.example/');
   await k.until('the stop', () => { const c = globalThis.kudzu.front.state().current; return /CERT/.test(c.error) && c.certificate; });
   await k.press('.lost .danger'); await k.at('https://bad.example/');
-  assert.equal(await title(), 'behind a bad certificate');
+  await k.until('its title', () => globalThis.kudzu.front.active.wc.executeJavaScript('document.title === "behind a bad certificate"'));
 });
 test('the ledger counts who was talked to and what was stopped', async () => {
   await k.run(() => { globalThis.kudzu.shield.engine = { onBeforeRequest: (d, cb) => cb(d.url.includes('tracker') ? { cancel: true } : {}), onInjectCosmeticFilters: () => {}, onIsMutationObserverEnabled: () => false }; });
